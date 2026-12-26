@@ -65,7 +65,7 @@ secret() { sudo install -o root -g rig-gateway -m 0440 /dev/stdin "/etc/rig-gate
 
 # this machine: the token of its rig-switch, and the key of an engine that wants one
 sudo cat /opt/rig-switch/token | secret main.token
-cat ~/.config/qwen-api-key | secret qwen.key
+cat ~/.config/engine-key | secret main.key
 
 # the second machine, over ssh
 ssh you@192.0.2.20 'cat /opt/rig-switch/token' | secret second.token
@@ -82,7 +82,7 @@ ticket or a commit.
 
 ```bash
 sudo /opt/rig-gateway/rig-gateway --config /etc/rig-gateway/gateway.toml adduser bob --switch
-sudo /opt/rig-gateway/rig-gateway --config /etc/rig-gateway/gateway.toml adduser alice --uncensored --switch
+sudo /opt/rig-gateway/rig-gateway --config /etc/rig-gateway/gateway.toml adduser alice
 sudo /opt/rig-gateway/rig-gateway --config /etc/rig-gateway/gateway.toml users
 ```
 
@@ -109,7 +109,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8110/v1/models   # 401
 K=<the key adduser printed>
 curl -s -H "Authorization: Bearer $K" http://127.0.0.1:8110/v1/models | head -c 400
 curl -s -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
-     -d '{"model":"CA-1/strata","messages":[{"role":"user","content":"Say pong"}],"max_tokens":32}' \
+     -d '{"model":"CA-1/qwen-32b","messages":[{"role":"user","content":"Say pong"}],"max_tokens":32}' \
      http://127.0.0.1:8110/v1/chat/completions | head -c 300
 sudo tail -n 3 /var/lib/rig-gateway/usage.jsonl             # tokens and status, no content
 ```
@@ -118,7 +118,7 @@ A switch, if that user has `--switch`:
 
 ```bash
 curl -s -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
-     -d '{"model":"CA-1/qwen"}' http://127.0.0.1:8110/switch
+     -d '{"model":"CA-1/mistral"}' http://127.0.0.1:8110/switch
 unset K
 ```
 

@@ -21,7 +21,7 @@ rate_limit_per_min = 120    # per key, sliding 60 s window; 0 disables
 # ignored, and the usage log simply does not carry an end_user.
 app_keys = ["aiui"]              # a key's name or key_id; absent or empty: none
 catalog_ttl_s = 5           # how long a machine's catalogue is trusted
-switch_timeout_s = 600      # a switch may take minutes (a 35B model loading)
+switch_timeout_s = 600      # a switch may take minutes (a large model loading)
 ready_timeout_s = 120       # how long to wait for an engine that is still starting
 read_timeout_s = 900        # how long one completion may take, first byte included
 
@@ -59,7 +59,7 @@ max_keys_per_subject = 2         # active keys one subject may hold (409 past th
 # it changes nothing about what a key may use, and the ids stay as they are.
 # Like [key_defaults], this table must stay above the [[machine]] blocks.
 [family_labels]
-"qwen4-unc-v6" = "Qwen4 uncensored"
+"qwen-chat" = "Qwen chat"
 
 # --- the admin API ----------------------------------------------------------
 # Off until you say so: without an admin_port there is no second listener, and
@@ -94,16 +94,16 @@ location_label = "Ontario, Canada"       # province level only — never an addr
 lat = 50.0                              # the province's centre (50°N 86°W),
 lon = -86.0                             # for the map; lat and lon go together
 
-  # Strata serves on 8096 and needs no key.
+  # This model has an engine of its own, which needs no key.
   [[machine.upstream]]
-  model = "strata"
-  url = "http://127.0.0.1:8096/v1"
+  model = "qwen-32b"
+  url = "http://127.0.0.1:8080/v1"
 
-  # qwen and qwen-unc share 8090 and one key file.
+  # The others take turns on one port, with one key.
   [[machine.upstream]]
   model = "*"
-  url = "http://127.0.0.1:8090/v1"
-  key_file = "/etc/rig-gateway/secrets/qwen.key"
+  url = "http://127.0.0.1:8081/v1"
+  key_file = "/etc/rig-gateway/secrets/main.key"
 
 # --- second: the second machine, over the LAN ------------------------------
 [[machine]]

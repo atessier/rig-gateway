@@ -5,7 +5,7 @@ One OpenAI-compatible endpoint for every model on every rig.
 Your machines at home or at work each run some local models; rig-gateway puts one API in front
 of them all. Python's standard library only.
 
-A client gets one API key and asks for `CA-2/llama-uncensored`. The gateway
+A client gets one API key and asks for `CA-2/llama-8b`. The gateway
 asks that machine's [rig-switch](https://github.com/atessier/rig-switch) what is offered and what runs, starts what has
 to be started (only if the key may), and forwards the chat to the engine that
 answers it — streaming and non-streaming, images included. The client never
@@ -63,10 +63,10 @@ proxy or a VPN in front before others use it.
 
 | id | meaning |
 |---|---|
-| `CA-1/strata` | a model in that machine's rig-switch catalogue |
-| `CA-2/qwen4-unc-v6` | a *family*: the member that runs, else the first |
-| `strata/qwen4-35b-a3b-ud-q4_k_xl` | a machine with no rig-switch: the engine's own id |
-| `any/qwen4-unc-v6` | a family whose members live on two or more machines |
+| `CA-1/qwen-32b` | a model in that machine's rig-switch catalogue |
+| `CA-2/qwen-chat` | a *family*: the member that runs, else the first |
+| `home/qwen2.5-7b-instruct-q4_k_m` | a machine with no rig-switch: the engine's own id |
+| `any/qwen-chat` | a family whose members live on two or more machines |
 
 `<machine>` is the machine's **display name** — a machine with no
 `display_name` is named by its own. No response a key holder gets (`/v1/models`,
@@ -89,18 +89,18 @@ answers, the chat reply carries it in the `X-Rig-Machine` response header and
 in the usage line. `/v1/models` and `/catalog` list `any/<family>` with its
 members and their machines; the per-machine family ids stay listed as they are.
 
-A family whose name is also a model id on the same machine (`nemochonk`) is not
-offered there: `CA-1/nemochonk` is the model, listed once. Other machines and
+A family whose name is also a model id on the same machine (`mistral`) is not
+offered there: `CA-1/mistral` is the model, listed once. Other machines and
 `any/<family>` are not affected.
 
 ## Family labels
 
-A family is named by its id (`qwen4-unc-v6`) unless the config's optional
+A family is named by its id (`qwen-chat`) unless the config's optional
 `[family_labels]` table gives it a friendly one:
 
 ```toml
 [family_labels]
-"qwen4-unc-v6" = "Qwen4 uncensored"
+"qwen-chat" = "Qwen chat"
 ```
 
 Both listings then carry the label, and a family the table does not name falls
@@ -124,11 +124,11 @@ Whatever a machine's rig-switch catalogue says about a model is passed through,
 never invented. `vision = true` in a `[[models]]` entry shows up as:
 
 ```json
-{"id": "CA-1/strata", "state": "active", "uncensored": false, "vision": true}
+{"id": "CA-1/qwen-32b", "state": "active", "vision": true}
 ```
 
 in `/v1/models` and in `/catalog`'s `models`, and per family in `/catalog`:
-`"family_vision": {"qwen4-vl": true}` is true only when *every* chat member of
+`"family_vision": {"qwen-vl": true}` is true only when *every* chat member of
 that family has vision — the family is answered by whichever member runs, so a
 client may not offer an upload it cannot fill. A model whose catalogue entry
 carries no `vision` key gets no `vision` field at all (an older rig-switch):
@@ -140,7 +140,7 @@ A machine's rig-switch catalogue is what it *has*; `[[machine.upstream]]` is
 only where the gateway can reach an engine. Both listings show every chat model
 the catalogue names, as `<machine>/<id>` — including one the config has no
 engine for. Such a model still answers a chat with the engine's own 404
-(`no engine configured for CA-2/llama-35b`), never with a route that does not
+(`no engine configured for CA-2/llama-70b`), never with a route that does not
 exist; only `is_chat = false` entries stay out, and a key still sees only what
 its `uncensored` permission allows.
 
@@ -148,15 +148,14 @@ A listed model also carries the tokens its engine started with, when the
 engine says:
 
 ```json
-{"id": "CA-2/llama-uncensored", "state": "active", "context": 131072}
+{"id": "CA-2/llama-8b", "state": "active", "context": 131072}
 ```
 
 `context` is read from that engine's `GET /props` — at its root, beside `/v1`, and with the
 upstream's key when it has one — (`default_generation_settings.
-n_ctx`, which both llama.cpp and Strata answer), cached with the catalogue and
-asked only while the catalogue says that model is the one running — a door is
-shared (`qwen` and `qwen-unc` are both 8090), so an idle model's `/props` would
-report another model's context. An engine that does not answer, is still
+n_ctx`, which llama.cpp answers, and engines that follow it), cached with the catalogue and
+asked only while the catalogue says that model is the one running — two models can share
+one port, so an idle model's `/props` would report another model's context. An engine that does not answer, is still
 loading (503), or names no usable number leaves the field out: the gateway
 never guesses a context, and a client falls back on its own.
 
@@ -204,13 +203,13 @@ waits up to `ready_timeout_s` and never switches it.
 and only reads: no switch, no chat, nothing written.
 
 ```
-$ ./rig-gateway --config gateway.toml explain CA-1/strata
-model: CA-1/strata
-answered by: CA-1/strata
-engine: http://127.0.0.1:8096/v1
+$ ./rig-gateway --config gateway.toml explain CA-1/qwen-32b
+model: CA-1/qwen-32b
+answered by: CA-1/qwen-32b
+engine: http://127.0.0.1:8080/v1
 authorization header: no
 catalogue state: active
-context: 1048576, from GET http://127.0.0.1:8096/props
+context: 131072, from GET http://127.0.0.1:8080/props
 ready budget: 120s, the config's ready_timeout_s
 decision: use now
 ```
@@ -321,7 +320,7 @@ above.
 One JSON line per chat that reached an engine, to `usage_log` and to stdout:
 
 ```json
-{"duration_ms": 813.9, "machine": "strata", "model": "strata/qwen4-...",
+{"duration_ms": 813.9, "machine": "home", "model": "home/qwen2.5-7b-instruct-q4_k_m",
  "prev": "9b2f…", "region": "CA", "seq": 41,
  "status": 200, "time": "2026-12-20T18:03:18-0500", "tokens_in": 29,
  "tokens_out": 16, "user": "probe"}
@@ -373,10 +372,10 @@ process has read and anything that looks like `Bearer …`/`api_key=…`.
 
 ```bash
 ./rig-gateway --config gateway.toml serve
-./rig-gateway --config gateway.toml adduser alice --uncensored --switch --region CA
+./rig-gateway --config gateway.toml adduser alice --switch --region CA
 ./rig-gateway --config gateway.toml set-regions alice CA US
 ./rig-gateway --config gateway.toml users
-./rig-gateway --config gateway.toml explain CA-1/strata
+./rig-gateway --config gateway.toml explain CA-1/qwen-32b
 ./rig-gateway --config gateway.toml keys
 ./rig-gateway --config gateway.toml set-limits brg_ABC123 --daily-tokens 50000
 ./rig-gateway verify-log /var/lib/rig-gateway/usage.jsonl --key-file …/usage-log.key

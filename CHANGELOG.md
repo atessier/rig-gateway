@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.1
+
+- The examples in the README and in `deploy/` use neutral model names.
+
 ## v1.0.0
 
 First public release.
