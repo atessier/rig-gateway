@@ -1,0 +1,30 @@
+[Unit]
+Description=rig-gateway: one OpenAI front for every rig
+Documentation=file:/opt/rig-gateway/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rig-gateway
+Group=rig-gateway
+ExecStart=/usr/bin/python3.12 /opt/rig-gateway/rig-gateway --config /etc/rig-gateway/gateway.toml serve
+Restart=on-failure
+RestartSec=5
+# The keys and tokens live under /etc/rig-gateway/secrets, mode 0440
+# root:rig-gateway: readable by this service and by root only.
+StateDirectory=rig-gateway
+RuntimeDirectory=rig-gateway
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rig-gateway
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

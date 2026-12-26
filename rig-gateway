@@ -1,0 +1,20 @@
+#!/usr/bin/python3.12
+"""rig-gateway — the command the service and the CLI are started with.
+
+    rig-gateway serve [--config PATH] [--bind HOST] [--port N]
+    rig-gateway adduser NAME [--uncensored] [--switch]
+    rig-gateway revoke NAME
+    rig-gateway users
+    rig-gateway explain MODEL_ID
+
+Kept separate from gateway.py so the module stays importable by the tests.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from gateway import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

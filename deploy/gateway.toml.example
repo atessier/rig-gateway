@@ -1,0 +1,133 @@
+# rig-gateway config — an example with two machines. Copy to
+# /etc/rig-gateway/gateway.toml (0640 root:rig-gateway) and edit.
+#
+# Nothing in here is a secret: every credential is the path of a file that the
+# service reads at use time, under /etc/rig-gateway/secrets/ (0440 root:rig-gateway).
+# See deploy/INSTALL.md.
+
+bind = "127.0.0.1"     # the gateway is the only front; nothing else needs it
+port = 8110
+
+users_file = "/etc/rig-gateway/users.json"          # key hashes and permissions
+usage_log = "/var/lib/rig-gateway/usage.jsonl"      # the unit's StateDirectory
+
+rate_limit_per_min = 120    # per key, sliding 60 s window; 0 disables
+
+# --- apps that carry their own users -----------------------------------------
+# A key named here may send X-Rig-End-User: the email of the person on the
+# other end. Their chat is then counted twice — against this app's own ceiling
+# and against that person's one window and one daily total, which is also what
+# their own keys spend from. Anyone not named here carrying the header is
+# ignored, and the usage log simply does not carry an end_user.
+app_keys = ["aiui"]              # a key's name or key_id; absent or empty: none
+catalog_ttl_s = 5           # how long a machine's catalogue is trusted
+switch_timeout_s = 600      # a switch may take minutes (a 35B model loading)
+ready_timeout_s = 120       # how long to wait for an engine that is still starting
+read_timeout_s = 900        # how long one completion may take, first byte included
+
+# --- regions ---------------------------------------------------------------
+# Off by default: a region only lands in the usage log until you say so.
+# region_policy = "enforce"   # "off" (default) or "enforce"; with "enforce" a
+#                             # key reaches only engines in its allowed regions,
+#                             # and a key with no regions reaches nothing.
+# [[machine]]
+# region = "CA"               # ISO 3166, optional subdivision ("CA", "CA-QC")
+#   [[machine.upstream]]
+#   region = "CA-QC"          # an engine's own region overrides the machine's
+# The allow-lists live on the keys: adduser NAME --region CA (repeatable),
+# set-regions NAME CA US. "CA" allows CA and CA-QC, not the other way round.
+
+# --- customer keys: what a key is born with ---------------------------------
+# The admin API (below) makes a key for a customer; it is born with exactly
+# these settings and a request cannot raise any of them. Move a limit later with
+# the CLI: rig-gateway set-limits KEY_ID [--rate N] [--daily-tokens N].
+#
+# These lines have to stay above the [[machine]] blocks: a top-level table
+# written after one would land inside that machine and do nothing.
+[key_defaults]
+uncensored = false               # a customer key never reaches an uncensored model
+switch = false                   # ... and never starts one
+regions = ["CA"]                 # its allow-list, used when region_policy = "enforce"
+rate_limit_per_min = 60          # its own rate; 0 falls back to the global one above
+daily_token_budget = 200000      # tokens in+out per UTC day; 0 is unlimited
+max_keys_per_subject = 2         # active keys one subject may hold (409 past that)
+
+# --- family labels (optional) ------------------------------------------------
+# A friendly name per family, carried as "label" in /catalog and /v1/models:
+# the family entry "<machine>/<family>" and the "family_labels" map of every
+# machine. A family not named here falls back to its id. Display text only —
+# it changes nothing about what a key may use, and the ids stay as they are.
+# Like [key_defaults], this table must stay above the [[machine]] blocks.
+[family_labels]
+"qwen4-unc-v6" = "Qwen4 uncensored"
+
+# --- the admin API ----------------------------------------------------------
+# Off until you say so: without an admin_port there is no second listener, and
+# the gateway serves 8110 alone. Its token is read at use time from a file only
+# root and rig-gateway can read, compared by hash, and never logged. Keep the
+# port on loopback — it is not in the firewall rules of INSTALL.md step
+# 8 on purpose: whoever holds the token makes keys for any subject, so treat it
+# like a rig-switch token.
+# admin_bind = "127.0.0.1"
+# admin_port = 8111
+# admin_token_file = "/etc/rig-gateway/secrets/admin.token"
+
+# --- the usage log's tamper-evidence ----------------------------------------
+# Every usage line chains from the one before (seq + prev). With a key file,
+# every checkpoint_every lines (default 100; 0: never) — and once more on a
+# clean shutdown — an HMAC-SHA256 checkpoint anchors the chain; check it with:
+# rig-gateway verify-log <path> --key-file <key file>.
+# Without log_key_file there are no checkpoints (and one warning at startup).
+# checkpoint_every = 100
+# log_key_file = "/etc/rig-gateway/secrets/usage-log.key"
+
+# --- this machine ---------------------------------------------
+[[machine]]
+name = "main"                           # internal: config and usage log only
+catalog = "http://127.0.0.1:8093"       # the local rig-switch
+token_file = "/etc/rig-gateway/secrets/main.token"
+auto_switch = true                      # a chat may start a model here
+display_name = "CA-1"                   # the name clients see: id prefix,
+                                        # /catalog, X-Rig-Machine — never in
+                                        # a response is the name above
+location_label = "Ontario, Canada"       # province level only — never an address
+lat = 50.0                              # the province's centre (50°N 86°W),
+lon = -86.0                             # for the map; lat and lon go together
+
+  # Strata serves on 8096 and needs no key.
+  [[machine.upstream]]
+  model = "strata"
+  url = "http://127.0.0.1:8096/v1"
+
+  # qwen and qwen-unc share 8090 and one key file.
+  [[machine.upstream]]
+  model = "*"
+  url = "http://127.0.0.1:8090/v1"
+  key_file = "/etc/rig-gateway/secrets/qwen.key"
+
+# --- second: the second machine, over the LAN ------------------------------
+[[machine]]
+name = "second"                       # internal, as above
+catalog = "http://192.0.2.20:8093"      # its rig-switch, 8093 from 192.0.2.10 only
+token_file = "/etc/rig-gateway/secrets/second.token"
+auto_switch = false                     # never move another machine's GPU by accident
+display_name = "CA-2"                   # the name clients see for this machine
+location_label = "Ontario, Canada"       # province level only — never an address
+lat = 50.0                              # the province's centre, as above
+lon = -86.0
+
+  [[machine.upstream]]
+  model = "*"
+  url = "http://192.0.2.20:8080/v1"     # its llama.cpp servers
+  key_file = "/etc/rig-gateway/secrets/second.key"
+
+# --- a machine with no rig-switch -------------------------------------------
+# Then /v1/models lists whatever the engine reports, under this machine's name:
+#
+# [[machine]]
+# name = "other"
+# auto_switch = false
+#   [[machine.upstream]]
+#   model = "*"
+#   url = "http://192.0.2.30:8080/v1"
+#   key_file = "/etc/rig-gateway/secrets/other.key"
