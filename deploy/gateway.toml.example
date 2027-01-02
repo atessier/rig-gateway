@@ -20,6 +20,13 @@ rate_limit_per_min = 120    # per key, sliding 60 s window; 0 disables
 # their own keys spend from. Anyone not named here carrying the header is
 # ignored, and the usage log simply does not carry an end_user.
 app_keys = ["aiui"]              # a key's name or key_id; absent or empty: none
+# --- one daily limit per account ---------------------------------------------
+# The tokens (in+out) one person may use per UTC day, in all their chats
+# together: through the apps above, and with their own keys if they have any.
+# The budgets of those keys then count for nothing. 0 is unlimited; leave the
+# line out and the keys decide, as described under [key_defaults].
+# account_daily_tokens = 10000000
+
 catalog_ttl_s = 5           # how long a machine's catalogue is trusted
 switch_timeout_s = 600      # a switch may take minutes (a large model loading)
 ready_timeout_s = 120       # how long to wait for an engine that is still starting
@@ -45,7 +52,7 @@ read_timeout_s = 900        # how long one completion may take, first byte inclu
 # These lines have to stay above the [[machine]] blocks: a top-level table
 # written after one would land inside that machine and do nothing.
 [key_defaults]
-uncensored = false               # a customer key never reaches an uncensored model
+restricted = false               # a customer key never reaches a restricted model
 switch = false                   # ... and never starts one
 regions = ["CA"]                 # its allow-list, used when region_policy = "enforce"
 rate_limit_per_min = 60          # its own rate; 0 falls back to the global one above

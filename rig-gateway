@@ -2,7 +2,7 @@
 """rig-gateway — the command the service and the CLI are started with.
 
     rig-gateway serve [--config PATH] [--bind HOST] [--port N]
-    rig-gateway adduser NAME [--uncensored] [--switch]
+    rig-gateway adduser NAME [--restricted] [--switch]
     rig-gateway revoke NAME
     rig-gateway users
     rig-gateway explain MODEL_ID

@@ -119,11 +119,11 @@ class MaintenanceTests(unittest.TestCase):
         # CA-1: a running family member and a model that is down (a chat to
         # it would switch); CA-2: a running member of the same family.
         self.rs1 = serve(RigSwitch, machine="main", models=[
-            {"id": "qwen", "label": "Qwen", "state": "active", "is_chat": True, "family": "fam"},
-            {"id": "strata", "label": "Strata", "state": "inactive", "is_chat": True},
+            {"id": "qwen", "label": "Qwen", "state": "active", "restricted": False, "is_chat": True, "family": "fam"},
+            {"id": "strata", "label": "Strata", "state": "inactive", "restricted": False, "is_chat": True},
         ])
         self.rs2 = serve(RigSwitch, machine="second", models=[
-            {"id": "qwen2", "label": "Qwen 2", "state": "active", "is_chat": True, "family": "fam"},
+            {"id": "qwen2", "label": "Qwen 2", "state": "active", "restricted": False, "is_chat": True, "family": "fam"},
         ])
         for s in (self.eng1, self.eng2, self.rs1, self.rs2):
             self.addCleanup(s.server_close)

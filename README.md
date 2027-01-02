@@ -16,6 +16,7 @@ GET    /health                 no key: is the gateway up, do the machines answer
 GET    /v1/models              the models this key may use, with their state
 GET    /catalog                the same, grouped per machine (rig-switch view)
 POST   /v1/chat/completions    OpenAI chat; "model" is machine/model or machine/family
+POST   /v1/tokenize            {"model", "content"}: how many tokens that text is, {"model", "count"}
 POST   /switch                 start a model now (needs the switch permission)
 ```
 
@@ -142,7 +143,7 @@ the catalogue names, as `<machine>/<id>` — including one the config has no
 engine for. Such a model still answers a chat with the engine's own 404
 (`no engine configured for CA-2/llama-70b`), never with a route that does not
 exist; only `is_chat = false` entries stay out, and a key still sees only what
-its `uncensored` permission allows.
+its `restricted` permission allows.
 
 A listed model also carries the tokens its engine started with, when the
 engine says:
@@ -221,14 +222,29 @@ be sent. Run it as a user who can read the config's key files (the service's own
 `rig-gateway`): it says so when it cannot read one, and then sees what the engine
 answers without a key. It ends with 0, or 1 for `refuse`.
 
+## When the engine refuses a chat
+
+A streamed chat that the engine refuses, such as a prompt longer than its context, is answered
+with the engine's own status and error (`message`, `type`, `param`, `code`), not with a stream.
+An error without a message is `upstream_error`, "upstream HTTP <status>". An engine's 401 or 403,
+streamed or not, is about the gateway's key for that engine: the client gets a 502 `upstream_auth`.
+
 ## Keys and permissions
 
-`rig-gateway adduser NAME [--uncensored] [--switch]` prints a key once; only
+`rig-gateway adduser NAME [--restricted] [--switch]` prints a key once; only
 its sha256 is stored in `users_file`.
 
-- no `uncensored` → uncensored models are hidden from `/v1/models` and
+- no `restricted` → restricted models are hidden from `/v1/models` and
   refused with 403 on use
 - no `switch` → nothing is ever started, `/switch` is 403
+
+While the catalogue of a machine cannot be read (its rig-switch is down, hangs, answers with an error or with no model),
+every model on that machine counts as restricted: a key without the permission gets a 503 `catalogue_unavailable`,
+"catalogue of <machine> unavailable", and the usage log has it. With the catalogue, the normal rules are back.
+A machine that has no rig-switch has no restricted models.
+
+A model is restricted unless its catalogue entry has `restricted` as false. A setting that is not known, in
+`[key_defaults]` or in a record of `users_file`, stops the start with its name: it is never ignored.
 
 `rate_limit_per_min` is a sliding one-minute window per key (429 over it).
 
@@ -251,7 +267,7 @@ curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 A field other than `subject` and `label` is a 400 naming it: the admin API cannot
 set or raise a permission, a region or a limit. A key is born with `[key_defaults]`
-(`uncensored = false`, `switch = false`, `regions = ["CA"]`,
+(`restricted = false`, `switch = false`, `regions = ["CA"]`,
 `rate_limit_per_min = 60`, `daily_token_budget = 200000`, `max_keys_per_subject = 2`
 — 409 past that), and only the CLI moves anything afterwards:
 
@@ -287,7 +303,9 @@ unlimited either way.
 
 ### Who is counted, and under which code
 
-Only `POST /v1/chat/completions` is counted. `/v1/models`, `/catalog` and
+Only `POST /v1/chat/completions` spends tokens. `POST /v1/tokenize` takes a slot of
+the same rate window and is refused when a chat would be, but spends no tokens; it
+never starts a model, and its text is at most 8 MiB (413 `too_large`). `/v1/models`, `/catalog` and
 `/switch` leave one usage line each and spend nothing, so a key that is out of
 budget can still see what is on offer.
 
@@ -305,7 +323,9 @@ so an app cannot spend a second person's budget through the first, and a person
 with three keys has 200k tokens between them, not 600k. A person's terms are
 `[key_defaults]` unless one of their keys has been given different ones, and
 then the tightest of them: 200k is not had by reaching for another key. A key
-left unlimited (`0`) means the person is unlimited on that count. The app's
+left unlimited (`0`) means the person is unlimited on that count. With
+`account_daily_tokens` in the config, every person has that daily total and the
+budgets of their keys count for nothing; the rate still comes from the keys. The app's
 counter is the app key's own `rate_limit_per_min` / `daily_token_budget`, or the
 global rate when it has none: the ceiling on everything that app carries.
 
@@ -388,7 +408,8 @@ python3 -m unittest discover -s tests       # about two minutes
 ```
 
 Mocks on 127.0.0.1, ports 8603-8610; nothing real. The tests over HTTP start a mock rig-switch,
-from a checkout beside this one (`../rig-switch`, or `RIG_SWITCH_DIR`); without it they are skipped.
+from a checkout beside this one (`../rig-switch`, or `RIG_SWITCH_DIR`); without it, or with one whose catalogue has no
+`restricted` yet, they are skipped.
 
 ## Licence
 

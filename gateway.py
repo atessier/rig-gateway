@@ -2,14 +2,14 @@
 """rig-gateway: one OpenAI-compatible front for every model on every rig.
 
 A client talks to this with one API key and a model id like
-"second/llama-uncensored". The gateway asks each machine's rig-switch what is
+"second/llama-restricted". The gateway asks each machine's rig-switch what is
 offered and what runs, starts what has to be started (when the caller may), and
 forwards the chat to the engine that answers it — streaming and non-streaming,
 images included. No machine's internals reach the client, and nothing reaches a
 machine except the chat itself.
 
     rig-gateway serve  [--config PATH] [--bind HOST] [--port N]
-    rig-gateway adduser NAME [--uncensored] [--switch] [--region R …]  # key once
+    rig-gateway adduser NAME [--restricted] [--switch] [--region R …]  # key once
     rig-gateway set-regions NAME REGION …
     rig-gateway revoke NAME
     rig-gateway users                                    # names and flags only
@@ -25,13 +25,18 @@ Config (TOML) — see deploy/gateway.toml.example:
                         there is no admin listener at all
     admin_token_file    the admin bearer token, by path; read at use time, never
                         logged, never in an error
-    key_defaults        what a customer key is born with: uncensored, switch,
+    key_defaults        what a customer key is born with: restricted, switch,
                         regions, rate_limit_per_min, daily_token_budget and
                         max_keys_per_subject. A request over the admin API
                         cannot set or raise any of them
+    account_daily_tokens  the tokens a person (an email address) may use per UTC
+                        day, in all their chats together, whatever app or key
+                        carries them; 0 is unlimited. The budgets of their own
+                        keys then count for nothing. Absent: those budgets
+                        decide, or key_defaults' for a person without a key
     users_file          JSON file of hashed keys and permissions
     family_labels       optional [family_labels] table: a family id mapped to
-                        a friendly label ("qwen4-unc-v6" = "Qwen4 uncensored").
+                        a friendly label ("qwen4-unc-v6" = "Qwen4 restricted").
                         /catalog and /v1/models then carry "label" for every
                         family and for any/<family>; a family with no label
                         there falls back to its id
@@ -83,7 +88,7 @@ Config (TOML) — see deploy/gateway.toml.example:
 
 Customer keys: a key of a customer — "brg_" + 32 random bytes — is made over the
 admin API (POST /admin/keys, its subject and label, nothing else) and is born
-with what [key_defaults] says: uncensored, switch, regions, rate_limit_per_min,
+with what [key_defaults] says: restricted, switch, regions, rate_limit_per_min,
 daily_token_budget and the subject's max_keys_per_subject. Only its sha256 is
 stored, next to a public key_id ("brg_" plus its first six characters), the
 subject, the label, created, last_used (moved at most once a minute) and the
@@ -99,8 +104,10 @@ refused one — and the counters are read back from the usage log, so a restart
 hands out no fresh budget. A key with a rate_limit_per_min of its own is limited
 by that instead of the global one; 0 means unlimited either way.
 
-What counts: only POST /v1/chat/completions spends anything — a rate-window slot
-and tokens against the daily budget. /v1/models, /catalog and /switch are still
+What counts: only POST /v1/chat/completions spends tokens, and it takes a
+rate-window slot. POST /v1/tokenize (how many tokens a text is, for the model's
+engine) takes a slot of the same window and no tokens; a spent daily budget
+refuses it too, and it never starts a model. /v1/models, /catalog and /switch are still
 logged, one usage line each, and never counted: a listing or a switch by a key
 over its limit still works, so nothing can be read or stopped by a spent budget.
 
@@ -114,8 +121,8 @@ a single model), else by one on a machine the key may switch (else 409), and
 the reply says which machine answered in the X-Rig-Machine header — the
 display name again. No response a key holder sees carries an internal machine
 name; the usage log keeps them. Permissions:
-a user without "uncensored" never sees and cannot use a model the catalogue
-flags uncensored; a user without "switch" never starts anything. A catalogue
+a user without "restricted" never sees and cannot use a model the catalogue
+flags restricted; a user without "switch" never starts anything. A catalogue
 model flagged is_chat = false (an image or embedding server) is no chat model:
 it is never listed in /v1/models or /catalog, and /v1/chat/completions refuses
 it with 400 "not a chat model". /switch still starts one, for an operator who
@@ -175,19 +182,33 @@ HOME = Path(os.path.expanduser("~"))
 DEFAULT_CONFIG = HOME / ".config" / "rig-gateway" / "gateway.toml"
 USER_AGENT = "rig-gateway/1.0"
 MAX_BODY = 32 * 1024 * 1024
+TOKENIZE_TIMEOUT_S = 30     # a count takes an engine well under a second
+TOKENIZE_MAX_BYTES = 8 * 1024 * 1024    # of text to count, in UTF-8
 CONNECT_TIMEOUT_S = 5.0        # reaching an engine: quick or it is not there
 DEFAULT_READ_TIMEOUT_S = 900.0  # waiting for a completion: a cold model is slow
 SMALL_CALL_TIMEOUT_S = 15.0    # catalog, /v1/models, /api/job: nothing patient
 
 
-_SCRUB = re.compile(r"(?i)\b(bearer|api[-_ ]?key|x-api-key|token|password|secret)(\W{1,3})(\S+)")
+ENGINE_ERROR_MAX = 64 * 1024    # of an engine's error, how much is read
+# An engine's 401 or 403 is about the gateway's key, not the client's: said without detail
+UPSTREAM_AUTH = {"message": "the gateway's credentials for this engine were refused",
+                 "type": "upstream_error", "code": "upstream_auth"}
+
+# A word that announces a credential, and what follows it. Not "a 1048576-token context":
+# that is a size, and engines say it in their errors.
+_SCRUB = re.compile(r"(?i)\b(?!(?<=\d-)token [a-z]{1,12}\b)"
+                    r"(bearer|api[-_ ]?key|x-api-key|token|password|secret)(\W{1,3})(\S+)")
+# What is a key by its looks, whatever is before it: this gateway's own two kinds ("brg_"
+# and six characters is a key_id, and stays), sk-..., and 32 or more letters and digits.
+_KEYS = re.compile(r"\b(?:rgw_|brg_)[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{16,}"
+                   r"|(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{32,}")
 
 
 def scrub(text: str) -> str:
     """Strip anything that looks like a credential out of a message."""
     if not text:
         return text
-    return _SCRUB.sub(lambda m: m.group(1) + m.group(2) + "***", text)
+    return _KEYS.sub("***", _SCRUB.sub(lambda m: m.group(1) + m.group(2) + "***", text))
 
 
 class Secrets:
@@ -436,7 +457,7 @@ class Machine:
             raise ValueError(f"machine {self.name} has no [[machine.upstream]] entries")
         self.upstreams = ups
         self._lock = threading.Lock()
-        self._catalog_cache: tuple[float, dict | None] | None = None
+        self._catalog_cache: tuple[float, dict | None, float] | None = None     # when, what, how long it took
         self._live_cache: dict[str, tuple[float, list[str] | None]] = {}
         self._props_cache: dict[str, tuple[float, dict | None]] = {}
 
@@ -524,17 +545,31 @@ class Machine:
         return h
 
     def catalog(self, ttl: float) -> dict | None:
-        """This machine's /api/catalog; None when it has none or it did not answer."""
+        """This machine's /api/catalog; None when it has no rig-switch, or when its
+        catalogue cannot be read: no answer, an error, not JSON, or no model in it
+        (a rig-switch whose config is broken lists none)."""
         if not self.catalog_url:
             return None
         with self._lock:
             if self._catalog_cache and time.monotonic() - self._catalog_cache[0] < ttl:
                 return self._catalog_cache[1]
-        status, body, _ = http_json(self.catalog_url + "/api/catalog", headers=self.auth_headers())
-        data = body if status == 200 and isinstance(body, dict) else None
-        with self._lock:  # cache the failure too: a dead rig-switch must not slow every request
-            self._catalog_cache = (time.monotonic(), data)
+        t0 = time.monotonic()
+        status, body, _ = http_json(self.catalog_url + "/api/catalog", headers=self.auth_headers(),
+                                    timeout=SMALL_CALL_TIMEOUT_S)
+        data = body if status == 200 and isinstance(body, dict) and isinstance(body.get("models"), list) \
+            and any(isinstance(e, dict) and e.get("id") for e in body["models"]) else None
+        with self._lock:  # the failure too, or one request would ask several times (see ask_again)
+            self._catalog_cache = (time.monotonic(), data, time.monotonic() - t0)
         return data
+
+    def ask_again(self, patient: bool = False) -> None:
+        """Forget that the catalogue could not be read, so that this request asks
+        for it and the normal rules are back with it. One that hung is only asked
+        again when it is `patient`, or after the ttl: it would slow every listing."""
+        with self._lock:
+            hit = self._catalog_cache
+            if hit and hit[1] is None and (patient or hit[2] < 1.0):
+                self._catalog_cache = None
 
     def live_models(self, up: Upstream, ttl: float) -> list[str] | None:
         """The ids an engine reports for itself; None when it did not answer."""
@@ -604,6 +639,13 @@ class Config:
         self.admin_port = int(data.get("admin_port") or 0)
         self.admin_token_file = data.get("admin_token_file")
         self.key_defaults = KeyDefaults(data.get("key_defaults"))
+        # A person's tokens a day, whatever keys they have; None: from the keys.
+        self.account_daily_tokens: int | None = None
+        if data.get("account_daily_tokens") is not None:
+            value = data["account_daily_tokens"]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("account_daily_tokens must be a whole number, 0 or more")
+            self.account_daily_tokens = value
         # [family_labels]: family id -> friendly label, for /catalog and
         # /v1/models. Empty without the table; families then show their id.
         self.family_labels = parse_family_labels(data.get("family_labels"))
@@ -1117,7 +1159,7 @@ class KeyDefaults:
     admin endpoint may set or raise a permission or a limit, only the CLI can
     move a limit afterwards and only a human can edit this file."""
 
-    FIELDS = ("uncensored", "switch", "regions", "rate_limit_per_min",
+    FIELDS = ("restricted", "switch", "regions", "rate_limit_per_min",
               "daily_token_budget", "max_keys_per_subject")
 
     def __init__(self, raw: dict | None = None, **overrides):
@@ -1127,7 +1169,7 @@ class KeyDefaults:
         if unknown:
             raise ValueError(f"unknown key_defaults settings: {', '.join(unknown)} "
                              f"(known: {', '.join(self.FIELDS)})")
-        self.uncensored = bool(raw.get("uncensored", False))
+        self.restricted = bool(raw.get("restricted", False))
         self.switch = bool(raw.get("switch", False))
         regions = raw.get("regions")
         self.regions: list[str] = [check_region(r) for r in (["CA"] if regions is None else regions)]
@@ -1136,7 +1178,7 @@ class KeyDefaults:
         self.max_keys_per_subject = max(int(raw.get("max_keys_per_subject", 2) or 0), 0)
 
     def as_dict(self) -> dict:
-        return {"uncensored": self.uncensored, "switch": self.switch, "regions": list(self.regions),
+        return {"restricted": self.restricted, "switch": self.switch, "regions": list(self.regions),
                 "rate_limit_per_min": self.rate_limit_per_min,
                 "daily_token_budget": self.daily_token_budget,
                 "max_keys_per_subject": self.max_keys_per_subject}
@@ -1145,9 +1187,9 @@ class KeyDefaults:
 class Users:
     """Two kinds of key live in this one file, and only their hashes:
 
-      {"users": {name:            {key_sha256, uncensored, switch, regions, created}}}
+      {"users": {name:            {key_sha256, restricted, switch, regions, created}}}
       {"keys":  {key_id: {key_sha256, subject, label, created, last_used, status,
-                          uncensored, switch, regions, rate_limit_per_min,
+                          restricted, switch, regions, rate_limit_per_min,
                           daily_token_budget}}}
 
     "users" are the operator's own names, made with `adduser`; a file written
@@ -1163,6 +1205,22 @@ class Users:
         self._data: dict = {"users": {}, "keys": {}}
         self._mtime_ns: int | None = None
         self.reload()
+
+    # What a record may hold. Both kinds: an operator's has no subject or status.
+    FIELDS = frozenset(("key_sha256", "subject", "label", "created", "last_used", "status", "revoked",
+                        "restricted", "switch", "regions", "rate_limit_per_min", "daily_token_budget"))
+
+    def check(self) -> None:
+        """Raises ValueError when a record has a setting that is not known, such
+        as a permission by its older name: ignored, it would change what the key
+        may do. Nothing starts, and the CLI changes nothing, until it is renamed."""
+        with self._lock:
+            self.reload()
+            records = [r for part in self._data.values() for r in part.values() if isinstance(r, dict)]
+        unknown = sorted({str(f) for r in records for f in r} - self.FIELDS)
+        if unknown:
+            raise ValueError(f"unknown settings in {self.path}: {', '.join(unknown)} "
+                             f"(known: {', '.join(sorted(self.FIELDS))})")
 
     def reload(self) -> None:
         try:
@@ -1194,7 +1252,7 @@ class Users:
         except OSError:
             self._mtime_ns = None
 
-    def add(self, name: str, uncensored: bool = False, switch: bool = False,
+    def add(self, name: str, restricted: bool = False, switch: bool = False,
             regions: list[str] | None = None) -> str:
         """Create or replace a user. Returns the new key — the only time it exists."""
         if not re.match(r"^[A-Za-z0-9_.@-]{1,64}$", name or ""):
@@ -1203,7 +1261,7 @@ class Users:
         with self._lock:
             self.reload()
             self._data["users"][name] = {"key_sha256": hashlib.sha256(key.encode()).hexdigest(),
-                                         "uncensored": bool(uncensored), "switch": bool(switch),
+                                         "restricted": bool(restricted), "switch": bool(switch),
                                          "regions": [check_region(r) for r in (regions or [])],
                                          "created": int(time.time())}
             self._write()
@@ -1234,7 +1292,7 @@ class Users:
     def describe(self) -> list[dict]:
         self.reload()
         with self._lock:
-            return [{"name": n, "uncensored": bool(u.get("uncensored")), "switch": bool(u.get("switch")),
+            return [{"name": n, "restricted": bool(u.get("restricted")), "switch": bool(u.get("switch")),
                      "regions": [str(r) for r in (u.get("regions") or [])]}
                     for n, u in sorted(self._data["users"].items())]
 
@@ -1248,7 +1306,7 @@ class Users:
         return {"key_id": key_id, "subject": str(rec.get("subject") or ""),
                 "label": str(rec.get("label") or ""), "created": int(rec.get("created") or 0),
                 "last_used": int(rec.get("last_used") or 0), "status": str(rec.get("status") or ""),
-                "uncensored": bool(rec.get("uncensored")), "switch": bool(rec.get("switch")),
+                "restricted": bool(rec.get("restricted")), "switch": bool(rec.get("switch")),
                 "regions": [str(r) for r in (rec.get("regions") or [])],
                 "rate_limit_per_min": rec.get("rate_limit_per_min"),
                 "daily_token_budget": rec.get("daily_token_budget")}
@@ -1276,7 +1334,7 @@ class Users:
                 key, key_id = new_customer_key()
             rec = {"key_sha256": hash_key(key), "subject": subj, "label": lab,
                    "created": int(time.time()), "last_used": 0, "status": STATUS_ACTIVE,
-                   "uncensored": defaults.uncensored, "switch": defaults.switch,
+                   "restricted": defaults.restricted, "switch": defaults.switch,
                    "regions": list(defaults.regions),
                    "rate_limit_per_min": defaults.rate_limit_per_min,
                    "daily_token_budget": defaults.daily_token_budget}
@@ -1347,7 +1405,7 @@ class Users:
         return kind
 
     def authenticate(self, header: str | None) -> dict | None:
-        """What a valid key is allowed to do: {"name"|"key_id", "uncensored",
+        """What a valid key is allowed to do: {"name"|"key_id", "restricted",
         "switch", "regions", "key_sha256"} for an operator's key, and for a
         customer key the record's subject, label, id and limits too."""
         if not header or not header.startswith("Bearer "):
@@ -1363,7 +1421,7 @@ class Users:
         for name, u in users.items():
             got = str((u or {}).get("key_sha256") or "")
             if got and hmac.compare_digest(got, want):
-                return {"name": name, "uncensored": bool(u.get("uncensored")),
+                return {"name": name, "restricted": bool(u.get("restricted")),
                         "switch": bool(u.get("switch")), "key_sha256": want,
                         "regions": [str(r) for r in (u.get("regions") or [])],
                         "kind": "operator", "key_id": None, "subject": None, "label": None,
@@ -1373,7 +1431,7 @@ class Users:
             got = str(rec.get("key_sha256") or "")
             if got and hmac.compare_digest(got, want):
                 self.touch(key_id)
-                return {"name": None, "uncensored": bool(rec.get("uncensored")),
+                return {"name": None, "restricted": bool(rec.get("restricted")),
                         "switch": bool(rec.get("switch")), "key_sha256": want,
                         "regions": [str(r) for r in (rec.get("regions") or [])],
                         "kind": "customer", "key_id": key_id,
@@ -1537,8 +1595,15 @@ class ModelRef:
         self.oos_note: str | None = None
 
     @property
-    def uncensored(self) -> bool:
-        return bool((self.entry or {}).get("uncensored"))
+    def restricted(self) -> bool:
+        """What the catalogue entry says: restricted, unless `restricted` is
+        false. An entry without it is from a rig-switch that still uses the
+        field's older name, so what it flags cannot be known: restricted. The
+        same without an entry, when the machine has a rig-switch: its catalogue
+        cannot be read. On a machine that has none, nobody flags anything."""
+        if not self.entry:
+            return bool(self.machine.catalog_url)
+        return self.entry.get("restricted") is not False
 
     @property
     def vision(self) -> bool:
@@ -1584,7 +1649,7 @@ class ModelRef:
             else:
                 d["label"] = self.entry.get("label") or self.model
             d["engine"] = self.entry.get("engine")
-            d["uncensored"] = self.uncensored
+            d["restricted"] = self.restricted
             if self._family_vision is not None or "vision" in self.entry:
                 # Passed through as the catalogue states it. An entry without
                 # the key (an older rig-switch) gets no field: a client falls
@@ -1753,7 +1818,10 @@ class Gateway:
         with a key limited to 50000 does not get 200000 by reaching for another
         of theirs. A key left unlimited (0) means the person is unlimited on
         that count — an operator's decision is not quietly capped by another
-        of their keys."""
+        of their keys.
+
+        With account_daily_tokens in the config, that is everybody's budget and
+        no key's is looked at; the rate still comes from the keys."""
         rows = self.users.list_keys(subject)
         d = self.cfg.key_defaults
 
@@ -1763,8 +1831,10 @@ class Gateway:
                 return 0
             return min(vals) if vals else default
 
-        return (terms([r["rate_limit_per_min"] for r in rows], d.rate_limit_per_min),
-                terms([r["daily_token_budget"] for r in rows], d.daily_token_budget))
+        budget = self.cfg.account_daily_tokens
+        if budget is None:
+            budget = terms([r["daily_token_budget"] for r in rows], d.daily_token_budget)
+        return terms([r["rate_limit_per_min"] for r in rows], d.rate_limit_per_min), budget
 
     def count_targets(self, user: dict) -> list[dict]:
         """The counters a chat is read against, in the order they are checked.
@@ -1809,8 +1879,27 @@ class Gateway:
             return []
         return [e for e in (cat.get("models") or []) if isinstance(e, dict) and e.get("id")]
 
+    def unavailable(self, m: Machine, user: dict) -> dict | None:
+        """The 503 body while this machine's catalogue cannot be read and this key
+        may not use restricted models: which ones are cannot be known, so all
+        count as restricted. None when it can be read, or there is no rig-switch."""
+        if not m.catalog_url or user.get("restricted") or self.entries(m):
+            return None
+        return self._unavailable(m)
+
+    @staticmethod
+    def _unavailable(m: Machine) -> dict:
+        return _err(f"catalogue of {m.display} unavailable", "catalogue_unavailable", "server_error")
+
+    def asked_ref(self, model_id) -> ModelRef | None:
+        """A ref for the usage line of a request that was refused before its model
+        was looked up: the machine and the id that were asked for, no engine."""
+        name, _, mid = model_id.partition("/") if isinstance(model_id, str) else ("", "", "")
+        m = self.cfg.resolve_machine(name) if mid and name != "any" else None
+        return ModelRef(m, model_id, None, None, model=mid) if m else None
+
     def visible(self, ref: ModelRef, user: dict) -> bool:
-        return bool(user.get("uncensored")) or not ref.uncensored
+        return bool(user.get("restricted")) or not ref.restricted
 
     # -- regions ---------------------------------------------------------------
 
@@ -1878,8 +1967,11 @@ class Gateway:
         if regions is not None and not regions:
             return []   # a key with no regions gets nothing, without asking anyone
         for m in self.cfg.machines:
+            m.ask_again()
             entries = self.entries(m)
             if not entries:
+                if self.unavailable(m, user):
+                    continue
                 # no rig-switch (or an unreachable one): the engines speak for themselves
                 for up in m.upstreams:
                     if not self._region_ok(regions, up.region or m.region):
@@ -1927,7 +2019,7 @@ class Gateway:
 
     def family_members(self, fam: str, user: dict) -> list[tuple[Machine, dict]]:
         """The chat members of one family this key may use, across every
-        machine, in config order: filtered by permission (uncensored), by the
+        machine, in config order: filtered by permission (restricted), by the
         region allow-list when regions are enforced, and by the presence of an
         engine. An empty list is "none allowed", which resolve_any() answers
         with 409 — never with a route to a member this key may not reach."""
@@ -1975,6 +2067,10 @@ class Gateway:
             exists = any(str(e.get("family") or "") == fam
                          for m in self.cfg.machines for e in self.entries(m) if _is_chat(e))
             if not exists:
+                # not known only because a machine could not be asked
+                for m in self.cfg.machines:
+                    if m.catalog_url and not self.entries(m):
+                        return 503, self._unavailable(m)
                 return 404, _err(f"unknown model {model_id!r}", "model_not_found")
             return 409, _err(f"{model_id} has no member this key may use",
                              "no_member_allowed", "permission_error")
@@ -2060,6 +2156,8 @@ class Gateway:
             return 400, _err(f"model must be <machine>/<model>, got {model_id!r}", "bad_model")
         if model_id.split("/", 1)[0] == "any":
             # a family whose members live on more than one machine
+            for m in self.cfg.machines:
+                m.ask_again()
             return self.resolve_any(model_id, model_id.split("/", 1)[1], user)
         mname, mid = model_id.split("/", 1)
         m = self.cfg.resolve_machine(mname)   # display name first-class; the internal one still works
@@ -2072,6 +2170,7 @@ class Gateway:
             # its rig-switch while it is out
             return 503, refusal
         regions = self._regions(user)
+        m.ask_again(patient=not user.get("restricted"))     # it decides whether this key gets in
         entries = self.entries(m)
         if entries:
             entry = next((e for e in entries if str(e["id"]) == mid), None)
@@ -2108,16 +2207,19 @@ class Gateway:
                                family=family, family_vision=family_vision)
                 if not self.visible(ref, user):
                     return 403, _err(f"{model_id} is not available to this key",
-                                     "uncensored_forbidden", "permission_error")
+                                     "restricted_forbidden", "permission_error")
                 return ref
             return 404, _err(f"unknown model {model_id!r}", "model_not_found")
-        # a machine without a catalogue: whatever its engine reports
+        # a machine without a catalogue, or whose catalogue cannot be read: whatever its engine reports
         up = m.upstream_for(mid)
         if up is None:
             return 404, _err(f"unknown model {model_id!r}", "model_not_found")
         if not self._region_ok(regions, up.region or m.region):
             return 403, _err(f"{model_id} is not in a region this key may use",
                              "region_not_allowed", "permission_error")
+        refusal = self.unavailable(m, user)
+        if refusal is not None:
+            return 503, refusal             # before any engine contact
         live = m.live_models(up, self.cfg.catalog_ttl_s)
         if live is not None and mid not in live:
             return 404, _err(f"unknown model {model_id!r}", "model_not_found")
@@ -2258,6 +2360,7 @@ class Gateway:
         for m in self.cfg.machines:
             if regions is not None and not regions:
                 continue   # a key with no regions gets nothing, and asks no one
+            m.ask_again()
             cat = m.catalog(self.cfg.catalog_ttl_s)
             entries = self.entries(m)
             rec = self.maintenance.state(m.display)
@@ -2278,7 +2381,7 @@ class Gateway:
                     continue  # not this key's to know about, family name included
                 listed = {"id": ref.id, "engine": e.get("engine"), "label": e.get("label"),
                           "state": "out_of_service" if ref.out_of_service else e.get("state"),
-                          "uncensored": ref.uncensored,
+                          "restricted": ref.restricted,
                           "family": e.get("family")}
                 if ref.out_of_service and ref.oos_note:
                     listed["note"] = ref.oos_note
@@ -2433,11 +2536,11 @@ class Gateway:
                     # refused before any switch is considered, and the usage
                     # line still names the machine and the id that was asked
                     # for: a lightweight ref, no engine ever reached
-                    ref = ModelRef(m, model_id, None, None, model=model_id.split("/", 1)[1])
-                    return 503, refusal, ref, None
+                    return 503, refusal, self.asked_ref(model_id), None
         ref = self.resolve(body.get("model"), user)
         if isinstance(ref, tuple):
-            return ref[0], ref[1], None, None
+            closed = ref[1]["error"]["code"] == "catalogue_unavailable"
+            return ref[0], ref[1], self.asked_ref(model_id) if closed else None, None
         if not ref.is_chat:
             # an image or embedding server is not something to chat with: refuse
             # here, before any switch is even considered
@@ -2448,7 +2551,7 @@ class Gateway:
         ok, err = self.ensure_running(ref, user)
         if not ok:
             code = (err.get("error") or {}).get("code", "")
-            status = 403 if code == "uncensored_forbidden" else (409 if code in
+            status = 403 if code == "restricted_forbidden" else (409 if code in
                      ("model_not_running",) or code.startswith("switch_") else 503)
             return status, err, ref, None
         payload = {k: v for k, v in body.items() if k != "stream"}
@@ -2469,6 +2572,29 @@ class Gateway:
                 return resp.status, None, "the engine's reply was not JSON"
         except (OSError, http.client.HTTPException) as e:
             return None, None, self._timeout_text(e, self.cfg.read_timeout_s)
+        finally:
+            close_engine(conn, resp)
+
+    def count_tokens(self, up: Upstream, text: str) -> tuple[int | None, int | None, str]:
+        """(status, tokens, error): the engine's own tokenizer on `text`. The route is
+        beside the OpenAI API, like /props; Strata and llama.cpp both serve it."""
+        conn = resp = None
+        try:
+            conn, resp = engine_open(up.root + "/tokenize", {"content": text},
+                                     up.headers(self.secrets), TOKENIZE_TIMEOUT_S)
+            raw = resp.read()
+            if resp.status != 200:
+                return resp.status, None, f"upstream HTTP {resp.status}"
+            got = json.loads(raw or b"null")
+            got = got if isinstance(got, dict) else {}
+            n = got.get("count")                    # Strata; llama.cpp gives the list alone
+            if type(n) is not int and isinstance(got.get("tokens"), list):
+                n = len(got["tokens"])
+            return (200, n, "") if type(n) is int else (502, None, "the engine gave no count")
+        except ValueError:
+            return 502, None, "the engine's reply was not JSON"
+        except (OSError, http.client.HTTPException) as e:
+            return None, None, self._timeout_text(e, TOKENIZE_TIMEOUT_S)
         finally:
             close_engine(conn, resp)
 
@@ -2619,8 +2745,8 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
     def _counted(self, user: dict):
         """The 429 for a chat that is over one of the limits it is counted
         against, or None when it is within all of them — and then it has spent
-        a rate slot in each. Only a chat asks: a listing and a /switch are
-        logged and never counted (G1).
+        a rate slot in each. A chat and a /v1/tokenize ask: a listing and a
+        /switch are logged and never counted (G1).
 
         The body says which limit was reached and when it resets — the app's
         own rate window, the person's rate window, or either one's daily
@@ -2682,7 +2808,7 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
-        if path not in ("/v1/chat/completions", "/switch"):
+        if path not in ("/v1/chat/completions", "/v1/tokenize", "/switch"):
             return self._error(404, f"no route {path}")
         user = self._user()
         if user is None:
@@ -2695,6 +2821,8 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
             return
         if path == "/switch":
             return self.switch(body, user)
+        if path == "/v1/tokenize":
+            return self.tokenize(body, user)
         return self.chat(body, user)
 
     def health(self):
@@ -2716,6 +2844,49 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
         self.gateway.log(user, ref, status, None, (time.monotonic() - t0) * 1000,
                          str(body.get("message") or ""), code=body.get("code"))
 
+    def _over_limit(self, user: dict, t0: float) -> bool:
+        """True when the caller is over a limit, and has been answered with the 429."""
+        over = self._counted(user)
+        if over is None:
+            return False
+        body, kind = over
+        if kind == "tokens":                 # a full budget is a refusal like any other
+            # The line carries the code, not the sentence: the message
+            # names a token budget, and the log's secret scrubber would
+            # eat the word. error_code says which limit was reached.
+            self.gateway.log(user, None, 429, None, (time.monotonic() - t0) * 1000,
+                             body["code"], code=body["code"])
+        self._send(429, json.dumps({"error": body}).encode(), "application/json",
+                   {"Retry-After": str(body["retry_after_s"])})
+        return True
+
+    def tokenize(self, body: dict, user: dict) -> None:
+        """{"model", "content"} -> {"model", "count"}: how many tokens the model's engine
+        makes of a text. Held to what a chat is: the key, its regions and models, and the
+        same limits; it takes a rate slot and, as nothing is generated, no daily tokens.
+        It never starts a model: one that is not running is the 409 a chat gets from a
+        key that may not switch. The text is not logged and the token ids are not sent."""
+        t0 = time.monotonic()
+        text = body.get("content")
+        if not isinstance(text, str):
+            return self._error(400, "content must be a string", code="bad_content")
+        if len(text.encode("utf-8", "surrogatepass")) > TOKENIZE_MAX_BYTES:
+            # before anything is counted: this one costs the caller nothing
+            return self._error(413, f"content is over {TOKENIZE_MAX_BYTES} bytes", code="too_large")
+        if self._over_limit(user, t0):
+            return
+        status, err, ref, prepared = self.gateway.prepare(
+            {"model": body.get("model")}, {**user, "switch": False})
+        if status != 200:
+            self._log_request(user, ref, status, err, t0)
+            return self._json(status, err)
+        st, n, cerr = self.gateway.count_tokens(prepared[1], text)
+        self.gateway.log(user, ref, st or 0, None, (time.monotonic() - t0) * 1000, cerr,
+                         code="upstream_error" if cerr else None)
+        if cerr:
+            return self._error(502, cerr, "upstream_error", code="upstream_error")
+        return self._json(200, {"model": ref.id, "count": n})
+
     def chat(self, body: dict, user: dict) -> None:
         # A chat is the only thing that is counted, so every limit it is
         # counted against is checked here and nowhere else: the rate windows
@@ -2723,17 +2894,8 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
         # over its tokens still leaves one usage line, as any refusal does; a
         # chat over its rate leaves none, as it always has.
         t0 = time.monotonic()
-        over = self._counted(user)
-        if over is not None:
-            body, kind = over
-            if kind == "tokens":                 # a full budget is a refusal like any other
-                # The line carries the code, not the sentence: the message
-                # names a token budget, and the log's secret scrubber would
-                # eat the word. error_code says which limit was reached.
-                self.gateway.log(user, None, 429, None, (time.monotonic() - t0) * 1000,
-                                 body["code"], code=body["code"])
-            return self._send(429, json.dumps({"error": body}).encode(), "application/json",
-                              {"Retry-After": str(body["retry_after_s"])})
+        if self._over_limit(user, t0):
+            return
         status, err, ref, prepared = self.gateway.prepare(body, user)
         if status != 200:
             self._log_request(user, ref, status, err, t0)
@@ -2742,6 +2904,8 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
         if body.get("stream"):
             return self.stream(up, {**payload, "stream": True}, user, ref, t0)
         st, resp, cerr = self.gateway.call_engine(up, payload)
+        if st in (401, 403):
+            return self._engine_auth(st, user, ref, t0)
         usage = resp.get("usage") if isinstance(resp, dict) else None
         served = st == 200 and isinstance(resp, dict)
         self.gateway.log(user, ref, st or 0, usage, (time.monotonic() - t0) * 1000,
@@ -2759,14 +2923,53 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
         return self._send(200, json.dumps(resp).encode(), "application/json",
                           {"X-Rig-Machine": ref.machine.display})
 
+    def _engine_auth(self, status: int, user: dict, ref: ModelRef, t0: float) -> None:
+        """502 for an engine's 401 or 403, streamed or not; the log keeps which it was."""
+        self.gateway.log(user, ref, status, None, (time.monotonic() - t0) * 1000,
+                         f"upstream HTTP {status}", code=UPSTREAM_AUTH["code"])
+        self._json(502, {"error": UPSTREAM_AUTH})
+
+    def _engine_refused(self, resp, user: dict, ref: ModelRef, t0: float) -> None:
+        """The answer to a streamed chat that the engine refused before any stream: its
+        status and its own error, the message cleaned of secrets. What is not an error
+        object, or is no answer for a client (a redirect), is a plain upstream_error. The
+        log gets the status, not the sentence: an engine may quote the prompt in it."""
+        status = resp.status
+        if status in (401, 403):
+            return self._engine_auth(status, user, ref, t0)
+        try:
+            said = json.loads(resp.read(ENGINE_ERROR_MAX) or b"null")
+        except ValueError:
+            said = None
+        said = said if isinstance(said, dict) else {}
+        said = said.get("error") or said            # some engines have no envelope
+        said = {"message": said} if isinstance(said, str) else said if isinstance(said, dict) else {}
+        # only what an OpenAI error has, and llama.cpp's numbers for a prompt too long
+        error = {k: self.gateway.secrets.clean(said[k]) if isinstance(said[k], str) else said[k]
+                 for k in ("message", "type", "param", "code", "n_prompt_tokens", "n_ctx")
+                 if isinstance(said.get(k), (str, int))}
+        if not isinstance(error.get("message"), str) or not error["message"].strip():
+            error["message"] = f"upstream HTTP {status}"
+        error = {"type": "upstream_error", "code": "upstream_error", **error}
+        self.gateway.log(user, ref, status, None, (time.monotonic() - t0) * 1000,
+                         f"upstream HTTP {status}", code="upstream_error")
+        extra = {"X-Rig-Machine": ref.machine.display}
+        if (resp.getheader("Retry-After") or "").isdigit():
+            extra["Retry-After"] = resp.getheader("Retry-After")
+        self._send(status if status >= 400 else 502, json.dumps({"error": error}).encode(),
+                   "application/json", extra)
+
     def stream(self, up: Upstream, payload: dict, user: dict, ref: ModelRef, t0: float) -> None:
-        """The engine's SSE, passed through. The usage of the last chunk is logged."""
+        """The engine's SSE, passed through. The usage of the last chunk is logged. An
+        engine that refuses the chat has no stream: its status and error are the answer."""
         usage, status, cerr, sent = {}, None, "", False
         conn = resp = None
         try:
             conn, resp = engine_open(up.url + "/chat/completions", payload,
                                      up.headers(self.gateway.secrets), self.gateway.cfg.read_timeout_s)
             status = resp.status
+            if not 200 <= status < 300:
+                return self._engine_refused(resp, user, ref, t0)
             self.send_response(200)
             self.send_header("Content-Type", resp.getheader("Content-Type", "text/event-stream"))
             self.send_header("Cache-Control", "no-store")
@@ -2812,7 +3015,8 @@ class Handler(_Responder, http.server.BaseHTTPRequestHandler):
                                code="switch_forbidden")
         ref = self.gateway.resolve(body.get("model"), user)
         if isinstance(ref, tuple):
-            self._log_request(user, None, ref[0], ref[1], t0)
+            closed = ref[1]["error"]["code"] == "catalogue_unavailable"
+            self._log_request(user, self.gateway.asked_ref(body.get("model")) if closed else None, ref[0], ref[1], t0)
             return self._json(ref[0], ref[1])
         status, resp, cerr = self.gateway.do_switch(ref.machine, ref.model, bool(body.get("force")))
         if status is None:
@@ -3035,6 +3239,7 @@ def serve(config_path: Path, bind: str | None = None, port: int | None = None) -
         print("rig-gateway: the config has no users_file", file=sys.stderr)
         return 2
     users = Users(cfg.users_file)
+    users.check()
     usage = UsageLog(cfg.usage_log, cfg.secrets,
                      checkpoint_every=cfg.checkpoint_every, log_key_file=cfg.log_key_file)
     # the budget is counted from the log, so a restart hands out no fresh one
@@ -3077,7 +3282,7 @@ def explain(cfg: Config, model_id: str) -> tuple[list[str], bool]:
     here is refused to all. Returns (lines, whether it would be served)."""
     gw = Gateway(cfg, None, UsageLog(None, cfg.secrets, echo=False), Quota(None))
     regions = {r for m in cfg.machines for r in [m.region, *(u.region for u in m.upstreams)] if r}
-    user = {"name": "explain", "uncensored": True, "switch": True, "regions": sorted(regions)}
+    user = {"name": "explain", "restricted": True, "switch": True, "regions": sorted(regions)}
     lines = [f"model: {model_id}"]
 
     def refuse(why):
@@ -3100,7 +3305,7 @@ def explain(cfg: Config, model_id: str) -> tuple[list[str], bool]:
         lines.append(f"catalogue state: {ref.state}")
     elif m.catalog_url:
         lines.append(f"catalogue state: unknown, the rig-switch at {m.catalog_url} did not answer "
-                     "with one")
+                     "with one: only keys with the restricted permission may use this machine")
     else:
         lines.append("catalogue state: none, this machine has no rig-switch")
     context = gw.context_of(ref)
@@ -3138,7 +3343,7 @@ def main(argv=None) -> int:
     sp.add_argument("--port", type=int)
     au = sub.add_parser("adduser", help="make a key (printed once)")
     au.add_argument("name")
-    au.add_argument("--uncensored", action="store_true", help="may use uncensored models")
+    au.add_argument("--restricted", action="store_true", help="may use restricted models")
     au.add_argument("--switch", action="store_true", help="may start models via rig-switch")
     au.add_argument("--region", action="append", default=[], metavar="R",
                     help="region this key may use (repeatable; e.g. CA allows CA and CA-QC)")
@@ -3163,6 +3368,14 @@ def main(argv=None) -> int:
     vl.add_argument("--key-file", help="the HMAC key the checkpoint lines were made with")
     a = ap.parse_args(argv)
 
+    try:
+        return run(a)
+    except ValueError as e:         # the config or the users file: the sentence names the setting
+        print(f"rig-gateway: {e}", file=sys.stderr)
+        return 2
+
+
+def run(a) -> int:
     if a.cmd == "serve":
         return serve(Path(a.config), a.bind, a.port)
 
@@ -3192,9 +3405,10 @@ def main(argv=None) -> int:
         print("rig-gateway: the config has no users_file", file=sys.stderr)
         return 2
     users = Users(cfg.users_file)
+    users.check()
     try:
         if a.cmd == "adduser":
-            key = users.add(a.name, a.uncensored, a.switch, regions=a.region)
+            key = users.add(a.name, a.restricted, a.switch, regions=a.region)
             print(key)
             print("this is the only time the key exists: only its sha256 is stored",
                   file=sys.stderr)
@@ -3213,7 +3427,7 @@ def main(argv=None) -> int:
             return 1
         if a.cmd == "users":
             for u in users.describe():
-                line = f"{u['name']}\tuncensored={u['uncensored']}\tswitch={u['switch']}"
+                line = f"{u['name']}\trestricted={u['restricted']}\tswitch={u['switch']}"
                 if u["regions"]:
                     line += f"\tregions={','.join(u['regions'])}"
                 print(line)

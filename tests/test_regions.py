@@ -51,7 +51,6 @@ catalog = "http://127.0.0.1:1"
 [[machine]]
 name = "naked"
 auto_switch = true
-catalog = "http://127.0.0.1:1"
   [[machine.upstream]]
   model = "*"
   url = "http://127.0.0.1:1/v1"
@@ -134,20 +133,20 @@ auto_switch = true
 OFF = ENFORCED.replace('region_policy = "enforce"', 'region_policy = "off"')
 
 CATALOGUES = {
-    "main": {"models": [{"id": "qwen", "state": "active", "engine": "e"},
+    "main": {"models": [{"id": "qwen", "state": "active", "restricted": False, "engine": "e"},
                         {"id": "unc", "state": "inactive", "engine": "e",
-                         "family": "qwen4-unc-v6", "uncensored": True}]},
-    "eu": {"models": [{"id": "qwen", "state": "active", "engine": "e"}]},
+                         "family": "qwen4-unc-v6", "restricted": True}]},
+    "eu": {"models": [{"id": "qwen", "state": "active", "restricted": False, "engine": "e"}]},
     "naked": None,          # no catalogue: the engine speaks for itself
-    "mix": {"models": [{"id": "m1", "state": "inactive", "engine": "e", "family": "fam"},
-                       {"id": "m2", "state": "inactive", "engine": "e", "family": "fam"},
-                       {"id": "m3", "state": "active", "engine": "e", "family": "fam"}]},
-    "split": {"models": [{"id": "a-ca", "state": "inactive", "engine": "e", "family": "fam"},
-                         {"id": "b-eu", "state": "active", "engine": "e", "family": "fam"}]},
-    "far": {"models": [{"id": "f1", "state": "inactive", "engine": "e", "family": "ff"},
-                       {"id": "f2", "state": "inactive", "engine": "e", "family": "ff"}]},
-    "us1": {"models": [{"id": "u1", "state": "inactive", "engine": "e", "family": "ufam"}]},
-    "us2": {"models": [{"id": "u2", "state": "inactive", "engine": "e", "family": "ufam"}]},
+    "mix": {"models": [{"id": "m1", "state": "inactive", "restricted": False, "engine": "e", "family": "fam"},
+                       {"id": "m2", "state": "inactive", "restricted": False, "engine": "e", "family": "fam"},
+                       {"id": "m3", "state": "active", "restricted": False, "engine": "e", "family": "fam"}]},
+    "split": {"models": [{"id": "a-ca", "state": "inactive", "restricted": False, "engine": "e", "family": "fam"},
+                         {"id": "b-eu", "state": "active", "restricted": False, "engine": "e", "family": "fam"}]},
+    "far": {"models": [{"id": "f1", "state": "inactive", "restricted": False, "engine": "e", "family": "ff"},
+                       {"id": "f2", "state": "inactive", "restricted": False, "engine": "e", "family": "ff"}]},
+    "us1": {"models": [{"id": "u1", "state": "inactive", "restricted": False, "engine": "e", "family": "ufam"}]},
+    "us2": {"models": [{"id": "u2", "state": "inactive", "restricted": False, "engine": "e", "family": "ufam"}]},
 }
 
 
@@ -196,10 +195,10 @@ class RegionBase(unittest.TestCase):
 
         self.gw.do_switch = do_switch
         self.gw._probe = do_probe
-        # ca/eu may see the uncensored entry and switch (the family members are
+        # ca/eu may see the restricted entry and switch (the family members are
         # inactive, so a prepare that passes the region check must reach the engine)
-        self.ca = self.users.add("ca", uncensored=True, switch=True, regions=["CA"])
-        self.eu = self.users.add("eu", uncensored=True, switch=True, regions=["EU"])
+        self.ca = self.users.add("ca", restricted=True, switch=True, regions=["CA"])
+        self.eu = self.users.add("eu", restricted=True, switch=True, regions=["EU"])
         self.none = self.users.add("none")
 
     def user(self, key):

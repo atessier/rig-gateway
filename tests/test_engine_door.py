@@ -125,7 +125,7 @@ class EngineDoorTests(unittest.TestCase):
         # "start_timeout", the shape the older (live) rig-switch produced.
         self.catalog.entry = {
             "id": "strata", "label": "Strata (mock)", "engine": "strata",
-            "unit": "strata", "port": p_caddy, "state": "active",
+            "unit": "strata", "port": p_caddy, "state": "active", "restricted": False,
             "is_chat": True,
             "health_url": f"http://127.0.0.1:{p_caddy}/v1/models",
             "key_file": str(self.dir / "strata-api-key"),
@@ -280,7 +280,7 @@ class Fix2SharedDoorSwitchTests(unittest.TestCase):
         own door is `model_port` and the catalogue says the unit is down."""
         self.catalog.entry = {
             "id": "unc", "engine": "llama.cpp", "unit": "qwen-unc",
-            "port": model_port, "state": "inactive", "is_chat": True,
+            "port": model_port, "state": "inactive", "restricted": False, "is_chat": True,
         }
         if start_timeout is not None:
             self.catalog.entry["start_timeout"] = start_timeout

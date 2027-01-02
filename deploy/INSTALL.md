@@ -211,7 +211,7 @@ sudoedit /etc/rig-gateway/gateway.toml
 
 ```toml
 [key_defaults]                 # a request cannot raise any of this
-uncensored = false
+restricted = false
 switch = false
 regions = ["CA"]
 rate_limit_per_min = 60

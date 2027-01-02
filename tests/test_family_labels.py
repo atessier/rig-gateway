@@ -46,8 +46,8 @@ class FamilyLabelConfigTests(unittest.TestCase):
         self.assertIsNone(cfg.family_label("qwen4-unc-v6"))
 
     def test_a_configured_label_comes_back(self):
-        cfg = self.load('\n[family_labels]\n"qwen4-unc-v6" = "Qwen4 uncensored"\n')
-        self.assertEqual(cfg.family_label("qwen4-unc-v6"), "Qwen4 uncensored")
+        cfg = self.load('\n[family_labels]\n"qwen4-unc-v6" = "Qwen4 restricted"\n')
+        self.assertEqual(cfg.family_label("qwen4-unc-v6"), "Qwen4 restricted")
         self.assertIsNone(cfg.family_label("some-other-family"))
 
     def test_a_blank_value_is_dropped_not_stored(self):
@@ -78,24 +78,24 @@ class FamilyLabelListingTests(unittest.TestCase):
     id — never a member's label, and never nothing."""
 
     def test_an_any_family_carries_its_label_or_falls_back_to_the_id(self):
-        members = [(Machine(), {"id": "unc", "label": "Uncensored (mock)", "state": "active"})]
-        labelled = gateway.AnyFamily("qwen4-unc-v6", members, label="Qwen4 uncensored")
+        members = [(Machine(), {"id": "unc", "label": "Restricted (mock)", "state": "active"})]
+        labelled = gateway.AnyFamily("qwen4-unc-v6", members, label="Qwen4 restricted")
         d = labelled.describe()
-        self.assertEqual(d["label"], "Qwen4 uncensored")
+        self.assertEqual(d["label"], "Qwen4 restricted")
         self.assertEqual(d["id"], "any/qwen4-unc-v6")
         self.assertEqual(d["family"], "qwen4-unc-v6")
         # the member's own label stays with the member, not the family
-        self.assertEqual(d["members"][0]["label"], "Uncensored (mock)")
+        self.assertEqual(d["members"][0]["label"], "Restricted (mock)")
 
         plain = gateway.AnyFamily("qwen4-vl", members).describe()
         self.assertEqual(plain["label"], "qwen4-vl")
 
     def test_a_family_ref_shows_the_family_not_a_member(self):
-        entry = {"id": "unc", "label": "Uncensored (mock)", "state": "inactive"}
+        entry = {"id": "unc", "label": "Restricted (mock)", "state": "inactive"}
         ref = gateway.ModelRef(Machine(), "M-1/qwen4-unc-v6", entry, None,
                                family="qwen4-unc-v6", model="qwen4-unc-v6",
-                               family_label="Qwen4 uncensored")
-        self.assertEqual(ref.describe()["label"], "Qwen4 uncensored")
+                               family_label="Qwen4 restricted")
+        self.assertEqual(ref.describe()["label"], "Qwen4 restricted")
 
         # unlabelled: the family id, even though the member entry has a label
         ref2 = gateway.ModelRef(Machine(), "M-1/qwen4-vl",

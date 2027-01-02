@@ -16,7 +16,7 @@ Two kinds, both on 127.0.0.1 and nothing real:
               8608 (second)
             * the gateway itself on 8609
 
-Covers, per the task: 401 on a bad key; uncensored hidden without permission;
+Covers, per the task: 401 on a bad key; restricted hidden without permission;
 streaming passthrough; the model id rewritten to the engine's live id;
 auto-switch; already_running served at once; a starting engine waited for;
 a family using the member that runs; hold -> 409; the rate limit; no chat
@@ -52,7 +52,9 @@ import gateway  # noqa: E402
 
 RIG_SWITCH = Path(os.environ.get("RIG_SWITCH_DIR") or HERE.parent.parent / "rig-switch")
 RIG_SWITCH_SCRIPT = RIG_SWITCH / "rig_switch.py"
-needs_rig_switch = unittest.skipUnless(RIG_SWITCH_SCRIPT.is_file(), f"no rig-switch at {RIG_SWITCH}")
+needs_rig_switch = unittest.skipUnless(
+    RIG_SWITCH_SCRIPT.is_file() and '"restricted"' in RIG_SWITCH_SCRIPT.read_text(),
+    f"no rig-switch at {RIG_SWITCH}, or one from before its catalogue had the field restricted")
 
 P_MAIN, P_HELD, P_WARM, P_TEX = 8603, 8604, 8605, 8606
 P_ENGINE, P_ENGINE_TEX = 8607, 8608
@@ -60,7 +62,7 @@ P_GW = 8609
 
 # The id an engine reports for itself. It is not the catalogue id, so the
 # gateway has to rewrite every request it forwards.
-LIVE_ID = "qwen4-uncensored-v6.Q4_K_M.gguf"
+LIVE_ID = "qwen4-restricted-v6.Q4_K_M.gguf"
 PROMPT_TEXT = "the-secret-prompt-marker-9137"
 REPLY_TEXT = "the-engine-reply-marker-5521"
 
@@ -274,11 +276,11 @@ port = 8607
 
 [[models]]
 id = "unc"
-label = "Uncensored (mock)"
+label = "Restricted (mock)"
 engine = "llama.cpp"
 unit = "qwen-unc"
 port = 8607
-uncensored = true
+restricted = true
 family = "qwen4-unc-v6"
 
 # Vision. Two families: every member of "qwen4-vl" sees, "mixed" does not, so
@@ -356,26 +358,26 @@ health_url = "http://127.0.0.1:8608/health"
 start_timeout = 300
 
 [[models]]
-id = "llama-uncensored"
-label = "Qwen4 uncensored v6"
+id = "llama-restricted"
+label = "Qwen4 restricted v6"
 engine = "llama.cpp"
-unit = "llama-uncensored"
+unit = "llama-restricted"
 gpu = "all"
 port = 8608
 health_url = "http://127.0.0.1:8608/health"
-uncensored = true
+restricted = true
 family = "qwen4-unc-v6"
 start_timeout = 300
 
 [[models]]
 id = "llama-35b"
-label = "Another uncensored 35B"
+label = "Another restricted 35B"
 engine = "llama.cpp"
 unit = "llama-35b"
 gpu = "all"
 port = 8608
 health_url = "http://127.0.0.1:8608/health"
-uncensored = true
+restricted = true
 start_timeout = 600
 """
 
@@ -395,7 +397,7 @@ ready_timeout_s = 6
 read_timeout_s = 20
 
 [family_labels]
-"qwen4-unc-v6" = "Qwen4 uncensored"
+"qwen4-unc-v6" = "Qwen4 restricted"
 
 [[machine]]
 name = "main"
@@ -475,13 +477,13 @@ class UsersTests(unittest.TestCase):
         self.users = gateway.Users(self.path)
 
     def test_add_stores_only_the_hash_and_authenticates(self):
-        key = self.users.add("alice", uncensored=True)
+        key = self.users.add("alice", restricted=True)
         self.assertTrue(key.startswith("rgw_"))
         raw = self.path.read_text()
         self.assertNotIn(key, raw)  # the key itself is never written down
         self.assertIn(gateway.hashlib.sha256(key.encode()).hexdigest(), raw)
         self.assertEqual(self.users.authenticate(f"Bearer {key}")["name"], "alice")
-        self.assertTrue(self.users.authenticate(f"Bearer {key}")["uncensored"])
+        self.assertTrue(self.users.authenticate(f"Bearer {key}")["restricted"])
         self.assertIsNone(self.users.authenticate("Bearer nope"))
         self.assertIsNone(self.users.authenticate(None))
 
@@ -506,7 +508,7 @@ class UsersTests(unittest.TestCase):
     def test_describe_shows_flags_and_no_keys(self):
         self.users.add("dave", switch=True)
         rows = self.users.describe()
-        self.assertEqual(rows, [{"name": "dave", "uncensored": False, "switch": True, "regions": []}])
+        self.assertEqual(rows, [{"name": "dave", "restricted": False, "switch": True, "regions": []}])
 
 
 class ConfigTests(unittest.TestCase):
@@ -834,13 +836,13 @@ class PerNodeListingTests(unittest.TestCase):
     engines are addresses nothing listens on."""
 
     CATALOG = {"models": [
-        {"id": "strata", "label": "Strata", "engine": "llama.cpp", "state": "active",
+        {"id": "strata", "label": "Strata", "engine": "llama.cpp", "state": "active", "restricted": False,
          "port": 1},                                    # the one the config names
-        {"id": "llama-uncensored", "label": "Qwen4 uncensored v6", "engine": "llama.cpp",
-         "state": "inactive", "port": 1, "uncensored": True, "family": "qwen4-unc-v6"},
+        {"id": "llama-restricted", "label": "Qwen4 restricted v6", "engine": "llama.cpp",
+         "state": "inactive", "port": 1, "restricted": True, "family": "qwen4-unc-v6"},
         {"id": "llama-35b", "label": "Neon", "engine": "llama.cpp", "state": "inactive",
-         "port": 1, "uncensored": True},
-        {"id": "images", "label": "SD", "engine": "llama.cpp", "state": "inactive",
+         "port": 1, "restricted": True},
+        {"id": "images", "label": "SD", "engine": "llama.cpp", "state": "inactive", "restricted": False,
          "port": 1, "is_chat": False},                  # not a chat model: never listed
     ]}
 
@@ -862,14 +864,14 @@ class PerNodeListingTests(unittest.TestCase):
         return {m.describe()["id"]: m.describe() for m in gw.models(user)}
 
     def test_every_chat_entry_is_listed_without_an_engine(self):
-        """CA-2/llama-uncensored went missing the day the config named only
+        """CA-2/llama-restricted went missing the day the config named only
         llama-qwen4: the listing skipped an id with no upstream, while the
         family entry below it was listed anyway."""
         gw, _ = self.gateway_for([("strata", "http://127.0.0.1:2/v1")])
-        owner = {"name": "op", "uncensored": True, "switch": True}
-        plain = {"name": "guest", "uncensored": False, "switch": False}
+        owner = {"name": "op", "restricted": True, "switch": True}
+        plain = {"name": "guest", "restricted": False, "switch": False}
         got = self.listed(gw, owner)
-        self.assertEqual(sorted(got), ["CA-9/llama-35b", "CA-9/llama-uncensored",
+        self.assertEqual(sorted(got), ["CA-9/llama-35b", "CA-9/llama-restricted",
                                        "CA-9/qwen4-unc-v6", "CA-9/strata"])
         self.assertNotIn("images", json.dumps(sorted(got)))   # is_chat = false stays out
         # a key without the permission still sees only what it may
@@ -877,27 +879,27 @@ class PerNodeListingTests(unittest.TestCase):
 
     def test_catalog_lists_the_same_ids(self):
         gw, _ = self.gateway_for([("strata", "http://127.0.0.1:2/v1")])
-        owner = {"name": "op", "uncensored": True, "switch": True}
+        owner = {"name": "op", "restricted": True, "switch": True}
         cat = gw.catalog(owner)
         self.assertEqual([m["id"] for m in cat["machines"][0]["models"]],
-                         ["CA-9/strata", "CA-9/llama-uncensored", "CA-9/llama-35b"])
+                         ["CA-9/strata", "CA-9/llama-restricted", "CA-9/llama-35b"])
         self.assertEqual(cat["machines"][0]["families"], ["qwen4-unc-v6"])
 
     def test_an_id_with_no_engine_still_routes_to_its_404(self):
         """Listing it changes no routing: a chat for it is answered by the
         engine check, not by a "unknown model"."""
         gw, _ = self.gateway_for([("strata", "http://127.0.0.1:2/v1")])
-        owner = {"name": "op", "uncensored": True, "switch": True}
-        ref = gw.resolve("CA-9/llama-uncensored", owner)
+        owner = {"name": "op", "restricted": True, "switch": True}
+        ref = gw.resolve("CA-9/llama-restricted", owner)
         self.assertIsInstance(ref, gateway.ModelRef)          # resolved, not a (code, body)
         self.assertNotIn("context", ref.describe())           # nothing to ask
         # and the chat route answers with the engine's own 404, never a switch
         status, err, named, _go = gw.prepare(
-            {"model": "CA-9/llama-uncensored", "messages": [{"role": "user", "content": "hi"}]}, owner)
+            {"model": "CA-9/llama-restricted", "messages": [{"role": "user", "content": "hi"}]}, owner)
         self.assertEqual(status, 404)
         self.assertEqual(err["error"]["code"], "model_not_found")
-        self.assertEqual(err["error"]["message"], "no engine configured for CA-9/llama-uncensored")
-        self.assertEqual(named.id, "CA-9/llama-uncensored")   # the usage line still names it
+        self.assertEqual(err["error"]["message"], "no engine configured for CA-9/llama-restricted")
+        self.assertEqual(named.id, "CA-9/llama-restricted")   # the usage line still names it
 
     def test_props_context_reads_only_a_positive_integer(self):
         self.assertEqual(gateway.props_context({"default_generation_settings": {"n_ctx": 8192}}), 8192)
@@ -939,10 +941,10 @@ class GatewayLiveTests(unittest.TestCase):
         cls.key_tex.write_text("engine-key-tex-not-real\n")
         cls.usage_path = cls.tmp / "usage.jsonl"
         cls.users = gateway.Users(cls.tmp / "users.json")
-        cls.owner = cls.users.add("owner", uncensored=True, switch=True)
+        cls.owner = cls.users.add("owner", restricted=True, switch=True)
         cls.plain = cls.users.add("plain")
         cls.noswitch = cls.users.add("noswitch")
-        cls.uncensored_only = cls.users.add("nokey", uncensored=True)  # may see, may not switch
+        cls.restricted_only = cls.users.add("nokey", restricted=True)  # may see, may not switch
         cfg_path = gateway_config(cls.tmp, cls.tmp / "users.json", cls.usage_path,
                                   cls.key_main, cls.key_tex)
         cls.cfg = gateway.load_config(cfg_path)
@@ -1049,9 +1051,9 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertEqual(code, 200)
         by_id = {m["id"]: m for m in body["data"]}
         # the configured family shows its label, not one member's
-        self.assertEqual(by_id["CA-1/qwen4-unc-v6"]["label"], "Qwen4 uncensored")
+        self.assertEqual(by_id["CA-1/qwen4-unc-v6"]["label"], "Qwen4 restricted")
         self.assertEqual(by_id["CA-1/qwen4-unc-v6"]["family"], "qwen4-unc-v6")
-        self.assertEqual(by_id["any/qwen4-unc-v6"]["label"], "Qwen4 uncensored")
+        self.assertEqual(by_id["any/qwen4-unc-v6"]["label"], "Qwen4 restricted")
         # families the table does not name fall back to their id
         self.assertEqual(by_id["CA-1/qwen4-vl"]["label"], "qwen4-vl")
         self.assertEqual(by_id["CA-1/mixed"]["label"], "mixed")
@@ -1063,10 +1065,10 @@ class GatewayLiveTests(unittest.TestCase):
         by_name = {m["name"]: m for m in body["machines"]}
         self.assertEqual(by_name["CA-1"]["family_labels"],
                          {"mixed": "mixed", "qwen4-vl": "qwen4-vl",
-                          "qwen4-unc-v6": "Qwen4 uncensored"})
-        self.assertEqual(by_name["CA-2"]["family_labels"], {"qwen4-unc-v6": "Qwen4 uncensored"})
+                          "qwen4-unc-v6": "Qwen4 restricted"})
+        self.assertEqual(by_name["CA-2"]["family_labels"], {"qwen4-unc-v6": "Qwen4 restricted"})
         any_fam = next(f for f in body["families"] if f["id"] == "any/qwen4-unc-v6")
-        self.assertEqual(any_fam["label"], "Qwen4 uncensored")
+        self.assertEqual(any_fam["label"], "Qwen4 restricted")
 
     def test_vision_is_passed_through_per_model_and_per_family(self):
         """`vision` travels from the rig-switch catalogue to the client, per
@@ -1092,11 +1094,11 @@ class GatewayLiveTests(unittest.TestCase):
         tex = next(m for m in body["machines"] if m["name"] == "CA-2")
         self.assertEqual(tex["family_vision"], {"qwen4-unc-v6": False})
 
-    def test_uncensored_is_hidden_without_permission(self):
+    def test_restricted_is_hidden_without_permission(self):
         code, body, _ = call(f"{self.base}/v1/models", token=self.plain)
         ids = {m["id"] for m in body["data"]}
         self.assertIn("CA-1/qwen", ids)
-        for hidden in ("CA-1/unc", "CA-1/qwen4-unc-v6", "CA-2/llama-uncensored", "CA-2/llama-35b"):
+        for hidden in ("CA-1/unc", "CA-1/qwen4-unc-v6", "CA-2/llama-restricted", "CA-2/llama-35b"):
             self.assertNotIn(hidden, ids)
         code, body, _ = self.chat("main/unc", self.plain)
         self.assertEqual(code, 403)
@@ -1104,7 +1106,7 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertNotIn(PROMPT_TEXT, json.dumps(body))
         code, body, _ = call(f"{self.base}/catalog", token=self.plain)
         main = next(m for m in body["machines"] if m["name"] == "CA-1")
-        # everything the catalogue offers except the uncensored model and its family
+        # everything the catalogue offers except the restricted model and its family
         self.assertEqual({m["id"] for m in main["models"]},
                          {"CA-1/qwen", "CA-1/strata", "CA-1/muse", "CA-1/slowy",
                           "CA-1/sees", "CA-1/sees-b", "CA-1/mixed-a", "CA-1/mixed-b"})
@@ -1134,7 +1136,7 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertIn("any/qwen4-unc-v6", by_id)
         fam = by_id["any/qwen4-unc-v6"]
         self.assertEqual({m["id"] for m in fam["members"]},
-                         {"CA-1/unc", "held/unc", "warm/unc", "CA-2/llama-uncensored"})
+                         {"CA-1/unc", "held/unc", "warm/unc", "CA-2/llama-restricted"})
         self.assertEqual({m["machine"] for m in fam["members"]},
                          {"CA-1", "held", "warm", "CA-2"})
         self.assertEqual(fam["machines"], ["CA-1", "CA-2", "held", "warm"])
@@ -1146,7 +1148,7 @@ class GatewayLiveTests(unittest.TestCase):
     def test_cross_family_is_hidden_without_permission(self):
         code, body, _ = call(f"{self.base}/v1/models", token=self.plain)
         ids = {m["id"] for m in body["data"]}
-        self.assertNotIn("any/qwen4-unc-v6", ids)      # every member is uncensored
+        self.assertNotIn("any/qwen4-unc-v6", ids)      # every member is restricted
         self.assertNotIn("CA-1/qwen4-unc-v6", ids)
 
     def props_cache_is_gone(self):
@@ -1168,7 +1170,7 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertEqual(listed["CA-1/qwen"]["context"], 32768)
         self.assertEqual(listed["CA-1/qwen"]["state"], "active")
         for idle in ("CA-1/unc", "CA-1/strata", "CA-1/qwen4-unc-v6",
-                     "CA-2/llama-qwen4", "CA-2/llama-uncensored", "CA-2/llama-35b"):
+                     "CA-2/llama-qwen4", "CA-2/llama-restricted", "CA-2/llama-35b"):
             self.assertIn(idle, listed)                      # P1: listed anyway
             self.assertNotIn("context", listed[idle])        # P2: nothing invented
         # /catalog says the same
@@ -1178,8 +1180,8 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertEqual(ca1["CA-1/qwen"]["context"], 32768)
         self.assertNotIn("context", ca1["CA-1/unc"])
         self.assertEqual([m["id"] for m in machines["CA-2"]["models"]],
-                         ["CA-2/llama-qwen4", "CA-2/llama-uncensored", "CA-2/llama-35b"])
-        self.assertNotIn("context", {m["id"]: m for m in machines["CA-2"]["models"]}["CA-2/llama-uncensored"])
+                         ["CA-2/llama-qwen4", "CA-2/llama-restricted", "CA-2/llama-35b"])
+        self.assertNotIn("context", {m["id"]: m for m in machines["CA-2"]["models"]}["CA-2/llama-restricted"])
 
     def test_no_context_without_an_engine_that_answers_props(self):
         """An engine that does not know /props, or is still loading, leaves the
@@ -1212,18 +1214,18 @@ class GatewayLiveTests(unittest.TestCase):
         code, body, headers = self.chat_raw("any/qwen4-unc-v6")
         self.assertEqual(code, 200, body)
         self.assertEqual(headers.get("X-Rig-Machine"), "CA-2")   # the display name
-        self.assertEqual(body["model"], "CA-2/llama-uncensored")
+        self.assertEqual(body["model"], "CA-2/llama-restricted")
         self.assertEqual(self.engine_tex.seen_models[-1], LIVE_ID)
         line = self.usage_lines()[-1]
         # the usage log keeps the internal machine name
         self.assertEqual((line["model"], line["machine"]),
-                         ("CA-2/llama-uncensored", "second"))
+                         ("CA-2/llama-restricted", "second"))
 
     def test_cross_family_switches_on_the_first_allowed_machine(self):
         # nothing in the family runs now: second goes back to its own model
         code, body, _ = self.chat("second/llama-qwen4")
         self.assertEqual(code, 200, body)
-        self.assertNotIn("llama-uncensored", self.active_on(P_TEX))
+        self.assertNotIn("llama-restricted", self.active_on(P_TEX))
         code, body, headers = self.chat_raw("any/qwen4-unc-v6")
         self.assertEqual(code, 200, body)
         self.assertEqual(headers.get("X-Rig-Machine"), "CA-1")   # first auto_switch machine
@@ -1239,11 +1241,11 @@ class GatewayLiveTests(unittest.TestCase):
         # no member may be picked — and nothing was switched
         code, body, _ = self.chat("second/llama-qwen4")
         self.assertEqual(code, 200, body)
-        code, body, _ = self.chat_raw("any/qwen4-unc-v6", token=self.uncensored_only)
+        code, body, _ = self.chat_raw("any/qwen4-unc-v6", token=self.restricted_only)
         self.assertEqual(code, 409)
         self.assertEqual(body["error"]["code"], "model_not_running")
         self.assertEqual(sorted(body["error"]["running"]),
-                         ["CA-1/unc", "CA-2/llama-uncensored", "held/unc", "warm/unc"])
+                         ["CA-1/unc", "CA-2/llama-restricted", "held/unc", "warm/unc"])
         self.assertIsNone(re.search(r"\b(main|second)\b", json.dumps(body)))
         self.assertEqual(self.active_on(P_MAIN), {"qwen"})
 
@@ -1279,8 +1281,8 @@ class GatewayLiveTests(unittest.TestCase):
     def test_no_internal_machine_name_in_a_reply_a_409_or_a_403(self):
         leaked = re.compile(r"\b(main|second)\b")
         replies = [self.chat_raw("CA-1/qwen"),                             # 200
-                   self.chat_raw("CA-1/unc", self.uncensored_only),        # 409 model_not_running
-                   self.chat_raw("CA-2/llama-uncensored", self.plain)]     # 403 not visible
+                   self.chat_raw("CA-1/unc", self.restricted_only),        # 409 model_not_running
+                   self.chat_raw("CA-2/llama-restricted", self.plain)]     # 403 not visible
         self.assertEqual([r[0] for r in replies], [200, 409, 403])
         for code, body, headers in replies:
             text = json.dumps(body) + " " + " ".join(f"{k}: {v}" for k, v in headers.items())
@@ -1293,14 +1295,14 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertEqual(headers.get("X-Rig-Machine"), "CA-2")
         self.assertEqual(body["model"], "CA-2/llama-qwen4")
-        self.assertNotIn("llama-uncensored", self.active_on(P_TEX))
+        self.assertNotIn("llama-restricted", self.active_on(P_TEX))
 
     def test_a_starting_family_member_is_preferred_over_switching_another(self):
         # any/<family> prefers the member whose unit runs but whose engine is
         # still loading — it waits, as for a single model — over switching a
         # machine for an inactive member
         code, body, _ = call(f"http://127.0.0.1:{P_TEX}/api/switch",
-                             {"to": "llama-uncensored", "keep_default": True}, TOKENS[P_TEX])
+                             {"to": "llama-restricted", "keep_default": True}, TOKENS[P_TEX])
         self.assertIn(code, (200, 202), body)
         for _ in range(60):   # let that job finish (the mock waits for health)
             st = call(f"http://127.0.0.1:{P_TEX}/api/job", token=TOKENS[P_TEX])[1]
@@ -1312,7 +1314,7 @@ class GatewayLiveTests(unittest.TestCase):
             cat = call(f"{self.base}/catalog", token=self.owner)[1]
             tex = next(m for m in cat["machines"] if m["name"] == "CA-2")
             state = next((x.get("state") for x in tex["models"]
-                          if x["id"] == "CA-2/llama-uncensored"), None)
+                          if x["id"] == "CA-2/llama-restricted"), None)
             if state == "active":
                 break
             time.sleep(0.5)
@@ -1330,7 +1332,7 @@ class GatewayLiveTests(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertGreaterEqual(time.monotonic() - t0, 1.0)   # it waited
         self.assertEqual(headers.get("X-Rig-Machine"), "CA-2")
-        self.assertEqual(body["model"], "CA-2/llama-uncensored")
+        self.assertEqual(body["model"], "CA-2/llama-restricted")
         self.assertEqual(self.engine_tex.seen_models[-1], LIVE_ID)
         self.assertEqual(self.active_on(P_MAIN), before_main)  # main was not switched
 
@@ -1489,8 +1491,8 @@ class GatewayLiveTests(unittest.TestCase):
         stopped = next(m["id"] for m in
                        call(f"http://127.0.0.1:{P_HELD}/api/catalog", token=TOKENS[P_HELD])[1]["models"]
                        if m["state"] != "active" and m.get("is_chat", True))
-        self.assertEqual(self.chat(f"held/{stopped}", self.uncensored_only)[0], 409)  # resolved, stopped
-        self.assertEqual(self.chat_raw("CA-2/llama-uncensored", self.plain)[0], 403)  # not this key's
+        self.assertEqual(self.chat(f"held/{stopped}", self.restricted_only)[0], 409)  # resolved, stopped
+        self.assertEqual(self.chat_raw("CA-2/llama-restricted", self.plain)[0], 403)  # not this key's
         self.assertEqual(call(f"{self.base}/switch", {"model": "main/strata"}, self.plain)[0], 403)
         self.assertEqual(call(f"{self.base}/v1/models", token=self.plain)[0], 200)
         self.assertEqual(call(f"{self.base}/catalog", token=self.owner)[0], 200)
@@ -1618,9 +1620,9 @@ class GatewayLiveTests(unittest.TestCase):
         # a model that is not running right now, which this user may see
         cat = call(f"http://127.0.0.1:{P_HELD}/api/catalog", token=TOKENS[P_HELD])[1]
         stopped = next(m["id"] for m in cat["models"]
-                       if m["state"] != "active" and m.get("uncensored") and m.get("is_chat", True))
+                       if m["state"] != "active" and m.get("restricted") and m.get("is_chat", True))
         running = self.active_on(P_HELD)
-        code, body, _ = self.chat(f"held/{stopped}", self.uncensored_only)
+        code, body, _ = self.chat(f"held/{stopped}", self.restricted_only)
         self.assertEqual(code, 409, body)
         self.assertEqual(body["error"]["code"], "model_not_running")
         self.assertIsInstance(body["error"]["running"], list)
@@ -1657,8 +1659,8 @@ class GatewayLiveTests(unittest.TestCase):
     def test_a_family_uses_the_member_that_runs(self):
         code, body, _ = self.chat("second/qwen4-unc-v6")  # none active yet
         self.assertEqual(code, 200, body)
-        self.assertEqual(body["model"], "CA-2/llama-uncensored")  # the family resolved to one
-        self.assertIn("llama-uncensored", self.active_on(P_TEX))
+        self.assertEqual(body["model"], "CA-2/llama-restricted")  # the family resolved to one
+        self.assertIn("llama-restricted", self.active_on(P_TEX))
         # a family the caller may not see is a 403, not a switch
         code, body, _ = self.chat("second/qwen4-unc-v6", self.plain)
         self.assertEqual(code, 403)
@@ -1774,7 +1776,7 @@ name = "m"
         return code, out.getvalue(), err.getvalue()
 
     def test_adduser_prints_the_key_once(self):
-        code, out, err = self.run_cli("adduser", "alice", "--uncensored")
+        code, out, err = self.run_cli("adduser", "alice", "--restricted")
         self.assertEqual(code, 0)
         key = out.strip()
         self.assertTrue(key.startswith("rgw_"))
@@ -1842,7 +1844,7 @@ class DeployExampleTests(unittest.TestCase):
         self.assertEqual(cfg.admin_bind, "127.0.0.1")   # and loopback when there is one
         self.assertIsNone(cfg.admin_token_file)
         d = cfg.key_defaults
-        self.assertFalse(d.uncensored)
+        self.assertFalse(d.restricted)
         self.assertFalse(d.switch)
         self.assertEqual(d.regions, ["CA"])
         self.assertEqual(d.rate_limit_per_min, 60)

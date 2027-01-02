@@ -78,16 +78,16 @@ class LiveShape(unittest.TestCase):
         self.llama = serve(RealPathsEngine, ids=["qwen4.gguf"], n_ctx=65536, key=ENGINE_KEY)
         port = lambda s: s.server_address[1]    # noqa: E731
         self.rs1 = serve(RigSwitch, machine="main", models=[
-            {"id": "strata", "label": "Strata", "engine": "strata", "state": "active",
+            {"id": "strata", "label": "Strata", "engine": "strata", "state": "active", "restricted": False,
              "family": "qwen4", "port": port(self.shared), "local_port": port(self.strata)},
-            {"id": "qwen", "label": "Qwen4", "engine": "llama.cpp", "state": "inactive",
+            {"id": "qwen", "label": "Qwen4", "engine": "llama.cpp", "state": "inactive", "restricted": False,
              "family": "qwen4", "port": port(self.shared), "start_timeout": 240},
-            {"id": "nemochonk", "label": "Nemochonk", "engine": "llama.cpp", "state": "inactive",
+            {"id": "nemochonk", "label": "Nemochonk", "engine": "llama.cpp", "state": "inactive", "restricted": False,
              "family": "nemochonk", "port": port(self.shared)}])
         self.rs2 = serve(RigSwitch, machine="second", models=[
-            {"id": "llama-qwen4", "label": "Qwen4", "engine": "llama.cpp", "state": "active",
+            {"id": "llama-qwen4", "label": "Qwen4", "engine": "llama.cpp", "state": "active", "restricted": False,
              "port": port(self.llama)},
-            {"id": "llama-35b", "label": "Neon", "engine": "llama.cpp", "state": "inactive",
+            {"id": "llama-35b", "label": "Neon", "engine": "llama.cpp", "state": "inactive", "restricted": False,
              "family": "nemochonk", "port": port(self.llama)}])
         for s in (self.strata, self.shared, self.llama, self.rs1, self.rs2):
             self.addCleanup(s.server_close)
@@ -127,7 +127,7 @@ auto_switch = false
   key_file = "{self.key_file}"
 ''')
         self.users = gateway.Users(self.dir / "users.json")
-        self.key = self.users.add("owner", uncensored=True, switch=True)
+        self.key = self.users.add("owner", restricted=True, switch=True)
         self.cfg = gateway.load_config(self.cfg_path)
         self.gw = gateway.Gateway(self.cfg, self.users, gateway.UsageLog(
             self.dir / "usage.jsonl", self.cfg.secrets, echo=False))
@@ -203,7 +203,7 @@ class DuplicateIdTests(LiveShape):
     def test_a_model_this_key_may_not_see_does_not_come_back_as_a_family(self):
         """resolve() takes the id for the model, so listing the family under it
         would offer what a chat then refuses."""
-        self.rs1.models[2]["uncensored"] = True
+        self.rs1.models[2]["restricted"] = True
         self.rs1.models[1]["family"] = "nemochonk"
         self.key = self.users.add("plain")
         self.assertNotIn("CA-1/nemochonk", [m["id"] for m in self.models()])

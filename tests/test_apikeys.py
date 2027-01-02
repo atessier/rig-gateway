@@ -74,7 +74,7 @@ class KeyRecordTests(unittest.TestCase):
         self.assertEqual(user["label"], "laptop")
         self.assertIsNone(user["name"])                    # no operator name invented
         self.assertEqual(user["regions"], ["CA"])          # what [key_defaults] says
-        self.assertFalse(user["uncensored"] or user["switch"])
+        self.assertFalse(user["restricted"] or user["switch"])
         self.assertEqual((user["rate_limit_per_min"], user["daily_token_budget"]), (60.0, 200000))
         self.assertIsNone(self.users.authenticate("Bearer brg_nonsense"))
 
@@ -83,7 +83,7 @@ class KeyRecordTests(unittest.TestCase):
         """No "keys" in the file is not an error: it loads as it was."""
         path = Path(self.dir) / "old.json"
         path.write_text(json.dumps({"users": {"bob": {
-            "key_sha256": gateway.hash_key("rgw_bob_old_key"), "uncensored": False,
+            "key_sha256": gateway.hash_key("rgw_bob_old_key"), "restricted": False,
             "switch": True, "created": 1}}}) + "\n")
         fresh = gateway.Users(path)
         self.assertEqual(fresh.list_keys(), [])
@@ -92,7 +92,7 @@ class KeyRecordTests(unittest.TestCase):
         self.assertEqual([u["name"] for u in fresh.describe()], ["bob"])
 
     def test_adding_a_customer_key_leaves_the_operators_alone(self):
-        old = self.users.add("alice", uncensored=True)
+        old = self.users.add("alice", restricted=True)
         key, view = self.make()
         again = gateway.Users(self.users_path)
         self.assertEqual(again.authenticate(f"Bearer {old}")["name"], "alice")
@@ -274,7 +274,7 @@ class LiveBase(unittest.TestCase):
     narrow its own [key_defaults]; the quota tests do."""
 
     key_defaults = """
-uncensored = false
+restricted = false
 switch = false
 regions = ["CA"]
 rate_limit_per_min = 60
@@ -412,7 +412,7 @@ class AdminApiTests(LiveBase):
         self.assertEqual(body["status"], "active")
         self.assertEqual(body["last_used"], 0)
         self.assertGreater(body["created"], 0)
-        self.assertFalse(body["uncensored"])
+        self.assertFalse(body["restricted"])
         self.assertFalse(body["switch"])
         self.assertEqual(body["regions"], ["CA"])
         self.assertEqual(body["rate_limit_per_min"], 60)
@@ -438,7 +438,7 @@ class AdminApiTests(LiveBase):
         self.assertNotIn("works@example.com", self.log_text())
         self.assertNotIn(body["key"], self.log_text())
         # and an operator's key, made the old way, still works beside it
-        old = self.users.add("owner", uncensored=True)
+        old = self.users.add("owner", restricted=True)
         self.assertEqual(req(self.base + "/v1/models", token=old)[0], 200)
         self.assertEqual(req(self.base + "/v1/models", token=body["key"])[0], 200)
 
@@ -465,7 +465,7 @@ class AdminApiTests(LiveBase):
     def test_no_endpoint_sets_or_raises_a_permission_or_a_limit(self):
         """Everything but a subject and a label is refused — so a customer key
         can never be given more than [key_defaults] says over HTTP."""
-        for field, value in (("uncensored", True), ("switch", True), ("regions", ["*"]),
+        for field, value in (("restricted", True), ("switch", True), ("regions", ["*"]),
                              ("rate_limit_per_min", 100000), ("daily_token_budget", 10 ** 9),
                              ("max_keys_per_subject", 50), ("key_sha256", "x"), ("status", "active")):
             code, body = self.create("limits@example.com", **{field: value})
@@ -476,7 +476,7 @@ class AdminApiTests(LiveBase):
         # and the routes that exist take nothing else: no PUT, no PATCH
         self.assertGreaterEqual(self.admin("PUT", "/admin/keys/brg_x", {"switch": True})[0], 400)
         self.assertGreaterEqual(self.admin("PATCH", "/admin/keys/brg_x", {"switch": True})[0], 400)
-        # a born key cannot reach an uncensored model either
+        # a born key cannot reach a restricted model either
         code, born = self.create("plain@example.com")
         self.assertEqual(code, 201)
         self.assertEqual(req(self.base + "/v1/chat/completions", "POST",
@@ -627,7 +627,7 @@ class QuotaLiveTests(LiveBase):
     and the next one is the one refused."""
 
     key_defaults = """
-uncensored = false
+restricted = false
 switch = false
 regions = ["CA"]
 rate_limit_per_min = 0
@@ -983,6 +983,38 @@ name = "main"
         self.key_of("capped@example.com", rate_limit_per_min=10, daily_token_budget=90000)
         self.assertEqual(self.gw.person_limits("capped@example.com"), (10, 50000))
 
+    def test_one_daily_limit_per_account_whatever_keys_it_has(self):
+        for value in (10_000_000, 0):
+            self.gw.cfg.account_daily_tokens = value
+            self.key_of(f"keys{value}@example.com", rate_limit_per_min=30, daily_token_budget=50000)
+            self.key_of(f"keys{value}@example.com", rate_limit_per_min=30, daily_token_budget=0)
+            self.assertEqual(self.gw.person_limits(f"keys{value}@example.com"), (30, value))
+            self.assertEqual(self.gw.person_limits("nokey@example.com"), (60.0, value))
+
+    def test_an_account_chatting_through_an_app_needs_no_key(self):
+        """Two apps, no key of its own: one total, and the limit is the account's."""
+        self.gw.cfg.account_daily_tokens = 1000
+        for app in ("appkey", "ownerkey"):
+            user = dict(self.by_name(app), end_user="bob@example.com")
+            target = self.gw.count_targets(user)[1]
+            self.assertEqual((target["id"], target["budget"], target["day_code"]),
+                             ("person:bob@example.com", 1000, "person_daily_tokens"))
+            for ident in self.gw.count_ids(user):
+                self.gw.quota.spend(ident, 500)
+        self.assertFalse(self.gw.quota.allowed("person:bob@example.com", 1000))
+        self.assertTrue(self.gw.quota.allowed("person:ann@example.com", 1000))
+
+    def test_the_account_limit_is_read_from_the_config(self):
+        path = self.tmp / "gateway.toml"
+        text = path.read_text()
+        self.assertIsNone(self.cfg.account_daily_tokens)
+        path.write_text("account_daily_tokens = 10000000\n" + text)
+        self.assertEqual(gateway.load_config(path).account_daily_tokens, 10_000_000)
+        for bad in ("-1", "true", '"10M"', "1.5"):
+            path.write_text(f"account_daily_tokens = {bad}\n" + text)
+            with self.assertRaises(ValueError):
+                gateway.load_config(path)
+
     def test_an_app_chat_is_two_counters_the_app_and_the_person(self):
         user = dict(self.by_name("appkey"), end_user="bob@example.com")
         self.assertEqual([(t["id"], t["who"], t["rate_code"], t["day_code"])
@@ -1020,7 +1052,7 @@ class PersonLimitsLiveTests(LiveBase):
     30 tokens a day, which is what a person with no key of their own gets."""
 
     key_defaults = """
-uncensored = false
+restricted = false
 switch = false
 regions = ["CA"]
 rate_limit_per_min = 2
